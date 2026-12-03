@@ -12,7 +12,8 @@
   sensor: {beam_div_deg: 0.25, range_noise_sd: 0.01, chunk_blocks: 10}
   ball:
     mode: static | shot
-    pos: [8.53, -0.04, 0.29]    # static: 중심. shot: 출발 중심
+    pos: [8.5, 0.0, -0.105]    # static: 중심. shot: 출발 중심
+    on_ground: true            # z 를 scene.floor_z + ball_radius 로 계산
     vel: [-15, 0.5, 4.0]        # shot: 초기 속도 (또는 target + speed_x 로 solve)
     target: [0.0, -0.9, 0.8]    # shot(solve): 골라인 x=goal_x 통과점
     speed_x: 15.0
@@ -37,10 +38,15 @@ def setup_engine(cfg, pattern):
     b = cfg.get('ball') or {}
     mode = b.get('mode', 'static')
     plan = dict(mode=mode)
+    pos = np.array(b.get('pos', [8.5, 0.0, eng.scene.p['floor_z'] + eng.scene.p['ball_radius']]), dtype=float)
+    if mode in ('static', 'shot'):
+        if pos.shape != (3,) or not np.isfinite(pos).all():
+            raise ValueError('ball.pos must contain three finite coordinates')
+        if b.get('on_ground', False):
+            pos[2] = eng.scene.p['floor_z'] + eng.scene.p['ball_radius']
     if mode == 'static':
-        eng.place_ball(np.asarray(b.get('pos', [8.53, -0.04, 0.29]), float))
+        eng.place_ball(pos)
     elif mode == 'shot':
-        pos = np.asarray(b['pos'], float)
         if 'vel' in b:
             vel = np.asarray(b['vel'], float)
         else:

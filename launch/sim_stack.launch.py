@@ -11,7 +11,7 @@
   source Robokeeper_ws/install/setup.bash
   ros2 launch RoboKeeperSim/launch/sim_stack.launch.py                 # 인지만
   ros2 launch RoboKeeperSim/launch/sim_stack.launch.py infer:=true publish_mode:=shadow
-인자: calibration_file (기본 Robokeeper_ws/src/state/calibration/active_dual_lidar_calibration.yaml), rviz, timing_monitor, infer, publish_mode
+인자: calibration_file (기본 RoboKeeperSim/config/sim_dual_lidar_calibration.yaml), rviz, timing_monitor, infer, publish_mode
 """
 import os
 from pathlib import Path
@@ -29,7 +29,7 @@ WS_SRC = Path(os.environ.get('ROBOKEEPER_WS_SRC', HERE.parent.parent / 'Robokeep
 
 
 def generate_launch_description():
-    calib_default = str(WS_SRC / 'state/calibration/active_dual_lidar_calibration.yaml')
+    calib_default = str(HERE.parent / 'config/sim_dual_lidar_calibration.yaml')
     calibration_file = LaunchConfiguration('calibration_file')
     args = [
         DeclareLaunchArgument('calibration_file', default_value=calib_default),

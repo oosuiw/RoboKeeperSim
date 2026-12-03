@@ -7,17 +7,19 @@
 """
 from bisect import bisect_right
 
+from pathlib import Path
+
 import numpy as np
+import yaml
 
 from .ball import BallParams
 from .keeper import KeeperModel
 from .world import WorldTimeline
 
+_MOUNTS = yaml.safe_load((Path(__file__).resolve().parents[1] / 'config/sim_dual_lidar_calibration.yaml').read_text())
 DEFAULT_MOUNTS = {
-    # 실기 active_dual_lidar_calibration.yaml (base_link 기준)
-    'lidar1': dict(xyz=[0.0, 0.19, 0.05], rpy=[0.0, 0.0, 0.0], frame='airy1_link', sensor_id=1),
-    'lidar2': dict(xyz=[0.004201279999114283, -0.18870097375652406, 0.04245934872732144],
-                   rpy=[0.009391437767053822, 0.000956327653796718, 0.004774611179757409], frame='airy2_link', sensor_id=2),
+    f'lidar{sid}': dict(xyz=_MOUNTS[f'lidar{sid}_xyz'], rpy=_MOUNTS[f'lidar{sid}_rpy'],
+                       frame=f'airy{sid}_link', sensor_id=sid) for sid in (1, 2)
 }
 
 
@@ -33,7 +35,7 @@ class Engine:
         from .timing import TimingModel
         self.timing = timing if isinstance(timing, TimingModel) else TimingModel(
             timing, seed=seed, enabled=timing_enabled, profile=timing_profile)
-        kw = dict(chunk_blocks=15, range_noise_sd=0.01, beam_div_deg=0.2, ring_offsets=self.timing.ring_offsets)
+        kw = dict(chunk_blocks=15, range_noise_sd=0.01, beam_div_deg=0.2)
         kw.update(sensor_kw or {})
         self.sensors = {}
         for key, m in mounts.items():
@@ -42,7 +44,7 @@ class Engine:
                                                 seed=seed + m['sensor_id'], **kw)
         self.phase = {'lidar1': 0.0, 'lidar2': self.timing.phase if phase_s is None else phase_s}
         self.period = self.timing.period
-        self.ball_params = ball_params or BallParams(floor_z=self.scene.p['floor_z'])
+        self.ball_params = ball_params or BallParams(radius=self.scene.p['ball_radius'], floor_z=self.scene.p['floor_z'])
         self.keeper = keeper or KeeperModel()
         self.next_frame = {k: self.phase[k] for k in self.sensors}
         self.rng = np.random.default_rng(seed)

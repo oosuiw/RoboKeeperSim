@@ -1,0 +1,5 @@
+# Simulator mounts in base_link; both Z values set to 5cm by the user.
+lidar1_xyz: [0.0, 0.19, 0.05]
+lidar1_rpy: [0.0, 0.0, 0.0]
+lidar2_xyz: [0.004201279999114283, -0.18870097375652406, 0.05]
+lidar2_rpy: [0.009391437767053822, 0.000956327653796718, 0.004774611179757409]

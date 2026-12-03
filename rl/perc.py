@@ -2,7 +2,7 @@
 """2단계 인지 모델: 라이다 프레임(센서별 전방 크롭 48×448) → 공 셀 분할 + 셀별 공 중심 오프셋 → 프레임별 공 중심·시각.
 
 입력 6채널: base_link x/10, y/5, z/2, 유효 마스크, 배경 대비 거리 차(배경 − 거리, [−1, 3] m, 배경 없던 곳의 새 반환은 3), 센서 번호.
-  배경 = 센서별 셀 중앙값 거리 (검증 데이터 앞 청크들로 한 번 계산, rl/bg.npz). 실기에서는 빈 골대 기록으로 같은 것을 만든다.
+  배경 = 센서별 셀 중앙값 거리 (검증 데이터 앞 청크들로 한 번 계산, SDK: rl/bg_sdk.npz / 이전: rl/bg.npz). 실기에서는 빈 골대 기록으로 같은 것을 만든다.
 정답: 개체 ID 6(공) 셀 = 1, 오프셋 = 공 중심(그 프레임 공 셀 평균 시각의 정답 위치) − 셀 점 (m).
 추론: p > 0.5 셀들의 (점 + 오프셋) 을 p 가중 평균 → 공 중심, 시각 = 그 셀들의 블록 시각 평균 (실기 점별 timestamp 와 같은 정보).
   python3 rl/perc.py train --train DIR --val DIR --out RUN [--hours 3]
@@ -19,47 +19,66 @@ import torch.nn as nn
 import torch.nn.functional as Fn
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-from rl.common import ROOT, SENSORS, load_crop_index  # noqa: E402
-from rl.data import FCOL, chunks, load_chunk  # noqa: E402
+from rl.common import ROOT, SENSORS, LEGACY_GEOMETRY, load_crop_index, frame_points  # noqa: E402
+from rl.data import FCOL, chunks, load_chunk, dataset_geometry  # noqa: E402
 
-BG = os.path.join(ROOT, 'rl', 'bg.npz')
 CI = load_crop_index()
-R = {k: CI[k]['T'][:3, :3].astype(np.float32) for k in SENSORS}
-TT = {k: CI[k]['T'][:3, 3].astype(np.float32) for k in SENSORS}
+GEOMETRY_ID = CI[SENSORS[0]]['geometry_id']
+BG = os.path.join(ROOT, 'rl', 'bg_sdk.npz')
+
+
+def configure_geometry(files):
+    global CI, GEOMETRY_ID, BG
+    geometry_id = dataset_geometry(files)
+    ci = load_crop_index(geometry_id=geometry_id)
+    CI, GEOMETRY_ID = ci, geometry_id
+    BG = os.path.join(ROOT, 'rl', 'bg.npz' if geometry_id == LEGACY_GEOMETRY else 'bg_sdk.npz')
+    return geometry_id
 
 
 def make_bg(files, n_files=6):
+    geometry_id = configure_geometry(files)
     acc = {0: [], 1: []}
     for fn in files[:n_files]:
-        z = np.load(fn)
-        F, D = z['frames'], z['dist']
-        for s in (0, 1):
-            acc[s].append(D[F[:, FCOL['sensor']] == s][::3])
+        with np.load(fn) as z:
+            F, D = z['frames'], z['dist']
+        for sensor in (0, 1):
+            acc[sensor].append(D[F[:, FCOL['sensor']] == sensor][::3])
     bg = {}
-    for s in (0, 1):
-        A = np.concatenate(acc[s]).astype(np.float32) / 1000.0
+    for sensor in (0, 1):
+        A = np.concatenate(acc[sensor]).astype(np.float32) / 1000.0
         A[A == 0] = np.nan
         with np.errstate(all='ignore'):
             med = np.nanmedian(A, 0)
             frac = np.mean(np.isfinite(A), 0)
-        bg[f'bg{s}'] = np.where(frac > 0.5, med, 0.0).astype(np.float32)
-    np.savez(BG, **bg)
+        bg[f'bg{sensor}'] = np.where(frac > 0.5, med, 0.0).astype(np.float32)
+    np.savez(BG, **bg, geometry_id=geometry_id)
     return {0: bg['bg0'], 1: bg['bg1']}
 
 
 def load_bg():
-    z = np.load(BG)
-    return {0: z['bg0'], 1: z['bg1']}
+    with np.load(BG) as z:
+        stored = str(z['geometry_id']) if 'geometry_id' in z else LEGACY_GEOMETRY
+        if stored != GEOMETRY_ID:
+            raise ValueError('Background beam geometry mismatch; rebuild the background from matching data')
+        return {0: z['bg0'], 1: z['bg1']}
 
 
-def frame_input(dist, sensor, bg):
-    """dist (48,448) uint16 mm → (6,48,448) float32, 점 (48,448,3) base_link, 마스크."""
-    k = SENSORS[sensor]
+def load_checkpoint(net, fn, dev):
+    checkpoint = torch.load(fn, map_location=dev, weights_only=True)
+    if 'state_dict' in checkpoint:
+        stored, state = checkpoint['geometry_id'], checkpoint['state_dict']
+    else:
+        stored, state = LEGACY_GEOMETRY, checkpoint
+    if stored != GEOMETRY_ID:
+        raise ValueError('Model beam geometry mismatch; use a checkpoint trained with this data geometry')
+    net.load_state_dict(state)
+
+
+def frame_input(dist, sensor, bg, ci=None):
+    """Range image in mm → model input and SDK surface points in base_link."""
+    P, m = frame_points(dist, sensor, CI if ci is None else ci)
     r = dist.astype(np.float32) / 1000.0
-    m = dist > 0
-    P = CI[k]['dirs'] * r[..., None]
-    P = P @ R[k].T + TT[k]
-    P[~m] = 0.0
     b = bg[sensor]
     res = np.where(m & (b > 0), np.clip(b - r, -1.0, 3.0), np.where(m, 3.0, 0.0))
     x = np.stack([P[..., 0] / 10.0, P[..., 1] / 5.0, P[..., 2] / 2.0, m.astype(np.float32), res, np.full_like(r, float(sensor))])
@@ -71,6 +90,10 @@ class Frames(torch.utils.data.IterableDataset):
 
     def __init__(self, files, bg, shuffle=True, epoch_seed=0):
         self.files, self.bg, self.shuffle, self.seed = files, bg, shuffle, epoch_seed
+        self.geometry_id = dataset_geometry(files)
+        if self.geometry_id != GEOMETRY_ID:
+            raise ValueError('Configure matching data/background geometry before creating Frames')
+        self.ci = CI
 
     def __iter__(self):
         wi = torch.utils.data.get_worker_info()
@@ -79,7 +102,7 @@ class Frames(torch.utils.data.IterableDataset):
         if self.shuffle:
             files = [files[i] for i in rng.permutation(len(files))]
         for fn in files:
-            shots, D, E = load_chunk(fn, arrays=True)
+            shots, D, E = load_chunk(fn, arrays=True, geometry_id=self.geometry_id)
             order = []
             for sh in shots:
                 for fi in sh.fidx:
@@ -89,7 +112,7 @@ class Frames(torch.utils.data.IterableDataset):
             for sh, fi in order:
                 row = sh.frames[np.searchsorted(sh.fidx, fi)]
                 s = int(row[FCOL['sensor']])
-                x, P, m = frame_input(D[fi], s, self.bg)
+                x, P, m = frame_input(D[fi], s, self.bg, ci=self.ci)
                 seg = (E[fi] == 6) & m
                 off = np.zeros((3,) + seg.shape, np.float32)
                 tb = row[FCOL['t_ball']]
@@ -194,6 +217,7 @@ def evaluate(net, files, bg, dev, max_frames=20000):
 def train(a):
     dev = 'cuda'
     tr, va = chunks(a.train), chunks(a.val)
+    configure_geometry(tr + va)
     bg = load_bg() if os.path.exists(BG) else make_bg(va)
     net = Net().to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
@@ -226,10 +250,10 @@ def train(a):
                 ev = evaluate(net, va, bg, dev)
                 score = ev['recall'] - ev['fp_rate'] - ev['err_med']
                 pr(f'[검증 {step}] 재현 {ev["recall"]:.4f} 오검출 {ev["fp_rate"]:.4f} 중심 오차 중앙 {ev["err_med"] * 100:.1f} cm p90 {ev["err_p90"] * 100:.1f} cm (양성 {ev["n_pos"]} 음성 {ev["n_neg"]})')
-                torch.save(net.state_dict(), os.path.join(a.out, 'last.pt'))
+                torch.save(dict(state_dict=net.state_dict(), geometry_id=GEOMETRY_ID), os.path.join(a.out, 'last.pt'))
                 if score > best:
                     best = score
-                    torch.save(net.state_dict(), os.path.join(a.out, 'best.pt'))
+                    torch.save(dict(state_dict=net.state_dict(), geometry_id=GEOMETRY_ID), os.path.join(a.out, 'best.pt'))
                 if time.time() - t0 >= total_s:
                     break
         ep += 1
@@ -238,13 +262,15 @@ def train(a):
 
 def infer(a):
     dev = 'cuda'
+    files = chunks(a.data)
+    configure_geometry(files)
     bg = load_bg()
     net = Net().to(dev)
-    net.load_state_dict(torch.load(a.ckpt, map_location=dev))
+    load_checkpoint(net, a.ckpt, dev)
     net.eval()
     rows = []
-    for ci_, fn in enumerate(chunks(a.data)):
-        shots, D, E = load_chunk(fn, arrays=True)
+    for ci_, fn in enumerate(files):
+        shots, D, E = load_chunk(fn, arrays=True, geometry_id=GEOMETRY_ID)
         X, meta = [], []
         for si, sh in enumerate(shots):
             for j, fi in enumerate(sh.fidx):
@@ -262,8 +288,8 @@ def infer(a):
             col = d[5]
             t_det = ts + np.interp(col, np.arange(448), CI[SENSORS[s]]['block_t']) if np.isfinite(col) else np.nan
             rows.append([c, si, fi, s, ts, te, tb, nb, *d[:5], t_det])
-        print(f'{time.strftime("%H:%M:%S")} {ci_ + 1}/{len(chunks(a.data))} {os.path.basename(fn)}', flush=True)
-    np.savez(a.out, dets=np.array(rows), files=np.array([os.path.basename(f) for f in chunks(a.data)]),
+        print(f'{time.strftime("%H:%M:%S")} {ci_ + 1}/{len(files)} {os.path.basename(fn)}', flush=True)
+    np.savez(a.out, geometry_id=GEOMETRY_ID, dets=np.array(rows), files=np.array([os.path.basename(f) for f in chunks(a.data)]),
              cols=np.array(['chunk', 'shot', 'frame', 'sensor', 't_start', 't_emit', 't_ball', 'n_ball_crop', 'conf', 'n', 'cx', 'cy', 'cz', 't_det']))
 
 

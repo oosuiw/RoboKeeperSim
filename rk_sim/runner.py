@@ -20,7 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PATTERN = os.path.join(ROOT, 'config', 'airy_pattern.npz')
 
 DEFAULT_COND = dict(
-    shot=dict(auto=False, n=10, seed=1, rand_seed=False, x0=8.5, x0_jitter=0.1, y0_jitter=0.1, z0=0.29,
+    shot=dict(auto=False, n=10, seed=1, rand_seed=False, x0=8.5, x0_jitter=0.1, y0_jitter=0.1,
               hold=3.0, settle=3.5, interval=1.0, warmup=3.0,
               fixed=False, y=-0.9, h=0.8, speed=24.0, speed_min=15.0, speed_max=30.0, y_min=-1.25, y_max=1.25,
               level='random', spin='random', spin_rate=0.0,
@@ -49,6 +49,8 @@ def merge_cond(base, ov):
     for g, d in (ov or {}).items():
         if g in out and isinstance(d, dict):
             out[g].update(d)
+    # Older saved settings used a fixed, elevated P1 height.
+    out.get('shot', {}).pop('z0', None)
     return out
 
 
@@ -153,7 +155,8 @@ class ShotSequencer:
     # ---- 슛 계획
     def plan_shot(self, target=None):
         s = self.c['shot']
-        p1 = np.array([s['x0'] + self.rng.uniform(-s['x0_jitter'], s['x0_jitter']), self.rng.uniform(-s['y0_jitter'], s['y0_jitter']), s['z0']])
+        p1 = np.array([s['x0'] + self.rng.uniform(-s['x0_jitter'], s['x0_jitter']),
+                       self.rng.uniform(-s['y0_jitter'], s['y0_jitter']), self.geo.floor_z + self.geo.ball_r])
         lv_on = {k: bool(s.get('lv_' + k, True)) for k in shotprof.LEVEL_ORDER}
         sp_on = {k: bool(s.get('sp_' + k, True)) for k in shotprof.SPIN_ORDER}
         level = shotprof.pick(self.rng, shotprof.LEVEL_ORDER, lv_on, s['level'])

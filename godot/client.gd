@@ -39,7 +39,6 @@ var zone_fill_cmd: MeshInstance3D
 var zone_lbls: Array = []
 var trail_mesh: MeshInstance3D
 var cross_mesh: MeshInstance3D
-var stand_mesh: MeshInstance3D
 var kicker_root: Node3D = null
 var kicker_parts: Array = []
 var kicker_mat: StandardMaterial3D = null
@@ -628,17 +627,6 @@ func _build_overlays() -> void:
 	add_child(kicker_root)
 	kicker_mat = StandardMaterial3D.new()
 	kicker_mat.albedo_color = Color(0.85, 0.5, 0.75)
-	stand_mesh = MeshInstance3D.new()          # P1 공 받침대 (실기: 라이다 최저 빔이 8.5 m 에서 26 cm 높이라 공을 띄워 놓음)
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.06
-	cm.bottom_radius = 0.09
-	cm.height = 1.0
-	stand_mesh.mesh = cm
-	var sm2 := StandardMaterial3D.new()
-	sm2.albedo_color = Color(0.25, 0.27, 0.3)
-	stand_mesh.material_override = sm2
-	stand_mesh.visible = false
-	add_child(stand_mesh)
 	lbl_ball = _label3d("", Color(1.0, 0.8, 0.3))
 	lbl_ball.visible = false
 	lbl_ball.set_meta("on", false)
@@ -673,19 +661,6 @@ func _on_state(m: Dictionary, bin: PackedByteArray) -> void:
 			lbl_ball.position = ball.position + Vector3(0, 0.25, 0)
 			var br: Array = m.get("ball_ros", [0, 0, 0])
 			lbl_ball.text = "공  x %.1f  %.1f m/s" % [br[0], float(m.get("ball_speed", 0.0))]
-	# 받침대: 배치(P1 정지) 중일 때만, 바닥에서 공 아래까지
-	var ph_now: String = str((m.get("shot", {}) as Dictionary).get("phase", ""))
-	if ball != null and ball.visible and (ph_now == "hold" or ph_now == "runup") and not info.is_empty():
-		var fy := float(info["floor_z"])
-		var h := ball.position.y - float(info["ball_radius"]) - fy
-		if h > 0.02:
-			(stand_mesh.mesh as CylinderMesh).height = h
-			stand_mesh.position = Vector3(ball.position.x, fy + h / 2.0, ball.position.z)
-			stand_mesh.visible = true
-		else:
-			stand_mesh.visible = false
-	else:
-		stand_mesh.visible = false
 	lbl_ball.set_meta("on", ball != null and ball.visible)
 	lbl_ball.visible = show["labels"] and lbl_ball.get_meta("on", false)
 	# 키커 캡슐 뼈대

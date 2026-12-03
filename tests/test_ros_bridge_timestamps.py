@@ -83,6 +83,8 @@ def bridge_module(monkeypatch):
     airy = module('_bridge_fixture.airy', np=np)
     exec(compile(source, str(ROOT/'rk_sim/airy.py'), 'exec'), airy.__dict__)
     module('_bridge_fixture', __path__=[])
+    from rk_sim import airy_geometry
+    monkeypatch.setitem(sys.modules, '_bridge_fixture.airy_geometry', airy_geometry)
     spec = importlib.util.spec_from_file_location('_bridge_fixture.ros_bridge', ROOT/'rk_sim/ros_bridge.py')
     mod = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, mod)
@@ -497,3 +499,23 @@ def test_pause_before_first_clock_anchor_keeps_segments_sorted(bridge_module, mo
     assert [s[0] for s in bridge._time_segments] == sorted(s[0] for s in bridge._time_segments)
     np.testing.assert_array_equal(bridge.wall_time_for(np.array([.2, .25, .251])), before)
     assert bridge.wall_time_for(.252) == pytest.approx(clock.now+.001)
+
+
+def test_published_difop_uses_each_simulated_devices_actual_calibration(bridge_module,monkeypatch):
+    from rk_sim.airy_geometry import load_calibration,difop_packet
+    mod=bridge_module
+    monkeypatch.setattr(mod,'time',types.SimpleNamespace(time=lambda:1234.25))
+    packets={}
+    def packet():
+        return types.SimpleNamespace(header=types.SimpleNamespace(stamp=None,frame_id=''))
+    sensors={key:types.SimpleNamespace(frame_id=f'airy{sid}_link',p=types.SimpleNamespace(calibration=load_calibration(key)))
+             for sid,key in enumerate(('lidar1','lidar2'),1)}
+    pubs={key:types.SimpleNamespace(publish=lambda msg,key=key:packets.__setitem__(key,msg)) for key in sensors}
+    bridge=types.SimpleNamespace(publish_difop=True,_difop_next=0.,pub_difop=pubs,_RslidarPacket=packet,
+                                 engine=types.SimpleNamespace(sensors=sensors))
+    mod.SimBridge.maybe_publish_difop(bridge)
+    assert set(packets)==set(sensors)
+    for key,msg in packets.items():
+        assert msg.header.frame_id==sensors[key].frame_id and msg.is_difop==1
+        assert bytes(msg.data)==difop_packet(sensors[key].p.calibration,1234.25)
+    assert bytes(packets['lidar1'].data)!=bytes(packets['lidar2'].data)

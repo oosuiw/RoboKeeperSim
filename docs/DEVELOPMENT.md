@@ -90,5 +90,24 @@ packaging/                 AppImage 빌드, AppRun, 아이콘, 제3자 고지
 
 - 세기(intensity) 모델: 미보정. 거리·기하는 bag 과 맞췄으나 세기는 임시 곡선.
 - 키퍼 모터 매개변수: 무부하 실측 근사. 부하 장착 실측(수신 → ±2° 중앙값 318 ms)보다 약간 빠름.
-- 바닥 z −0.21 m, 골대 깊이 1.8 m, lidar2 피치: 가정값. 공 받침대 높이와 모캡 발 높이 불일치.
-- 실제 스택 발견 사항: MLP 구역 1·12 대표각 ±82° 가 모터 노드 FAULT 기준(80°)을 넘음 (실제 미수정, 심은 그대로 재현).
+- 바닥 z −0.21 m와 골대 깊이 1.8 m는 가정값. 라이다 회전은 저장 TF, 두 센서 Z는 사용자 지정 0.05m다. 공은 바닥에서 출발하며 받침대는 제거했다. 모캡 발 접촉 높이는 클립에 따라 다르다.
+- 실기 스택 발견 사항: MLP 구역 1·12 대표각 ±82° 가 모터 노드 FAULT 기준(80°)을 넘음 (실기 미수정, 심은 그대로 재현).
+
+
+## Airy 빔 기하 및 장착 TF
+
+`config/sim_dual_lidar_calibration.yaml`을 심 렌더러와 심 스택의 TF/interleaver가 함께 사용한다.
+실기 활성 보정 파일은 수정하지 않는다. 두 센서 Z=0.05m는 base_link 기준 사용자 지정값이다.
+원시 발사 기록과 DIFOP로 만든 `config/airy_pattern.npz`, `config/airy_calibration.json`은 저장소에 포함되어 런타임에 DB/실기 워크스페이스가 필요 없다.
+SDK normal-mode 채널 발사 간격은 센서 모델에, 헤더 지터/발행 지연/결손은 기존 TimingModel에 둔다.
+
+```bash
+python3 tools/build_airy_pattern.py /path/to/20261112_firing_banks_v3
+cmake -S cpp -B build && cmake --build build
+python3 -m pytest tests -q
+RKSIM_GPU_TESTS=1 python3 -m pytest tests/test_airy_gpu.py -q
+```
+
+`build_airy_pattern.py`는 재생성할 때만 원시 firing bank가 필요하다. `extract_airy_pattern.py`의 관측 XYZ 방향표는 진단용이며 운영 패턴을 생성하지 않는다.
+새 광학 원점 인자를 추가한 C++ 라이브러리는 재빌드가 필요하며, 구버전을 잘못 호출하지 않도록 별도 ABI 심볼을 검사한다.
+[실제 C++ SDK·GPU 검증과 미검증 범위](airy_beam_validation_20261203.md).

@@ -78,7 +78,7 @@ def main():
         eng.remove_ball()
         run_until(eng.t + args.warmup)
         for i, (ty, th, sp) in enumerate(targets):
-            p1 = np.array([8.5 + rng.uniform(-0.1, 0.1), rng.uniform(-0.1, 0.1), 0.29])
+            p1 = np.array([8.5 + rng.uniform(-0.1, 0.1), rng.uniform(-0.1, 0.1), floor_z + eng.ball_params.radius])
             target = np.array([goal_x, ty, floor_z + th])
             r = ballmod.solve_shot(p1, target, sp, 0.0, eng.ball_params, goal_x=goal_x, mode='fly')
             if not r['ok']:

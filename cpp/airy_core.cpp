@@ -44,6 +44,7 @@ struct Chunk {
 struct Core {
     AiryParams p;
     std::vector<float> dirs;        // B*R*3
+    std::vector<float> origins;     // rotating SDK optical origin, B*R*3
     std::vector<uint8_t> valid;     // B*R
     std::vector<double> block_t;    // B
     std::vector<float> refl;        // LUT
@@ -64,7 +65,7 @@ bool check(Core& c, rgl_status_t s, const char* what) {
 }
 
 // 방향 d(단위) → ray pose (+Z = d), row-major 3x4
-void pose_from_dir(const float* d, rgl_mat3x4f& m) {
+void pose_from_dir(const float* d, const float* origin, rgl_mat3x4f& m) {
     float up[3] = {0, 0, 1};
     float x[3] = {up[1] * d[2] - up[2] * d[1], up[2] * d[0] - up[0] * d[2], up[0] * d[1] - up[1] * d[0]};
     float n = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
@@ -72,7 +73,7 @@ void pose_from_dir(const float* d, rgl_mat3x4f& m) {
     for (auto& v : x) v /= n;
     float y[3] = {d[1] * x[2] - d[2] * x[1], d[2] * x[0] - d[0] * x[2], d[0] * x[1] - d[1] * x[0]};
     for (int r = 0; r < 3; ++r) {
-        m.value[r][0] = x[r]; m.value[r][1] = y[r]; m.value[r][2] = d[r]; m.value[r][3] = 0.f;
+        m.value[r][0] = x[r]; m.value[r][1] = y[r]; m.value[r][2] = d[r]; m.value[r][3] = origin[r];
     }
 }
 
@@ -95,13 +96,14 @@ void subray_dir(const float* d, float a, float phi, float* out) {
 
 extern "C" {
 
-void* airy_create(const float* dirs, const uint8_t* valid, const double* block_times, const AiryParams* prm,
+void* airy_create_with_origins(const float* dirs, const float* origins, const uint8_t* valid, const double* block_times, const AiryParams* prm,
                   const float* refl_lut, int32_t lut_n, char* err, int32_t err_n) {
     auto* c = new Core();
     c->p = *prm;
     if (c->p.beam_div <= 0.f) c->p.n_sub = 1;
     const int B = c->p.n_blocks, R = c->p.n_rings, S = c->p.n_sub;
     c->dirs.assign(dirs, dirs + (size_t)B * R * 3);
+    c->origins.assign(origins, origins + (size_t)B * R * 3);
     c->valid.assign(valid, valid + (size_t)B * R);
     c->block_t.assign(block_times, block_times + B);
     c->refl.assign(refl_lut, refl_lut + lut_n);
@@ -133,11 +135,12 @@ void* airy_create(const float* dirs, const uint8_t* valid, const double* block_t
         for (int b = ch.b0; b < ch.b1; ++b)
             for (int r = 0; r < R; ++r) {
                 const float* d = &c->dirs[((size_t)b * R + r) * 3];
-                pose_from_dir(d, poses[k++]);
+                const float* origin = &c->origins[((size_t)b * R + r) * 3];
+                pose_from_dir(d, origin, poses[k++]);
                 for (int s = 1; s < S; ++s) {
                     float sd[3];
                     subray_dir(d, c->p.beam_div, 2.f * float(M_PI) * (s - 1) / float(S - 1), sd);
-                    pose_from_dir(sd, poses[k++]);
+                    pose_from_dir(sd, origin, poses[k++]);
                 }
             }
         bool ok = check(*c, rgl_node_rays_from_mat3x4f(&ch.rays, poses.data(), ch.n_rays), "rays_from_mat3x4f")

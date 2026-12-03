@@ -186,10 +186,10 @@ def main():
     if args.rings:
         nf = 10
         print_rings('REAL', ring_summary_real(args.bag, nf), nf)
-        scn.set_ball(np.array([xy[0], xy[1], args.ball_z if args.ball_z is not None else 0.29]))
+        scn.set_ball(np.array([xy[0], xy[1], args.ball_z if args.ball_z is not None else scn.p['floor_z'] + R_BALL]))
         print_rings('SIM', ring_summary_sim(sensors, nf), nf)
     if args.scan_pitch:
-        z = args.ball_z if args.ball_z is not None else 0.29
+        z = args.ball_z if args.ball_z is not None else scn.p['floor_z'] + R_BALL
         for pitch in np.arange(-0.5, 0.51, 0.1):
             T = quat_to_T(*tfs['airy2_link']) @ airy.pose_xyz_rpy((0, 0, 0), (0, -np.radians(pitch), 0))
             sensors['lidar2'].destroy()

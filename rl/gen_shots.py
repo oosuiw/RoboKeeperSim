@@ -5,15 +5,17 @@
 키퍼는 슛과 무관하게 랜덤으로 움직인다(정답 누출 방지: 키퍼 몸이 라이다에 보여도 정답과 상관없게).
 
 저장 (청크 npz, 슛 50개):
-  dist  (F, 48, 448) uint16  거리 mm (0 = 미반환), 센서별 전방 크롭 (rl/common.crop_index)
+  dist  (F, 48, 448) uint32  거리 mm (0 = 미반환), 센서별 전방 크롭 (rl/common.crop_index)
   ent   (F, 48, 448) uint8   정답 개체 ID (FLOOR 1 CEILING 2 WALL 3 GOAL 4 BODY 5 BALL 6 PROP 7 KICKER 8)
   frames (F, 12) float64     shot, sensor(0/1), t_start, t_header, t_emit, t_ball(공 셀 평균 시각, 없으면 nan),
                              n_ball_full, n_ball_crop, keeper_deg, drop_head, drop_tail, n_kicker_crop
   traj  (T, 5) float64       shot, t, x, y, z  (킥부터 통과 + 0.1 s 까지 2 ms, 몸통 충돌 없는 자유 비행)
+  geometry_id str            빔/TF/거리 형식 식별자 (이전 자료와 혼합 금지)
   shots json                 슛별 plan·t_launch·t_cross(절대)·gt_angle·gt_zone·키퍼 명령·키커
   python3 rl/gen_shots.py --out DIR --n 500 --seed 1
 """
 import argparse
+import glob
 import json
 import os
 import sys
@@ -24,7 +26,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from rk_sim.ball import Ball  # noqa: E402
 from rk_sim.runner import DEFAULT_COND, ShotSequencer, make_engine, merge_cond  # noqa: E402
-from rl.common import crop_index, SENSORS  # noqa: E402
+from rl.common import crop_index, current_geometry_id, SENSORS  # noqa: E402
 from rk_sim.timing import AVAILABLE_PROFILES  # noqa: E402
 
 PRE = 0.6           # 킥 전 저장 구간 [s]
@@ -50,6 +52,8 @@ def main():
     ap.add_argument('--log_every', type=int, default=50)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
+    if glob.glob(os.path.join(a.out, f's{a.seed:04d}_*.npz')):
+        raise FileExistsError('Output already contains this seed; use a new directory to preserve existing data')
     cond = merge_cond(DEFAULT_COND, dict(shot=dict(hold=0.0, settle=0.2, interval=0.0, warmup=0.0),
                                          keeper=dict(source='none'), ros=dict(enabled=False),
                                          sensor=dict(timing_profile=a.timing_profile)))
@@ -57,6 +61,7 @@ def main():
     eng = make_engine(cond, seed=a.seed)
     seq = ShotSequencer(eng, cond, np.random.default_rng(a.seed + 7919), log=lambda *x: None)
     CI = crop_index()
+    geometry_id = current_geometry_id()
     idx = {k: (CI[k]['blocks'], CI[k]['rings']) for k in SENSORS}
     buf = dict(dist=[], ent=[], frames=[], traj=[], shots=[])
     n_chunk = 0
@@ -92,7 +97,7 @@ def main():
             b, r = idx[key]
             d = fr.distance[np.ix_(b, r)].T
             e = fr.entity[np.ix_(b, r)].T
-            dm = np.where(np.isfinite(d), np.clip(d * 1000.0, 1, 65535), 0).astype(np.uint16)
+            dm = np.where(np.isfinite(d), np.rint(d * 1000.0), 0).astype(np.uint32)
             ballm = fr.entity == 6
             t_ball = float(fr.timestamp[ballm].mean()) if ballm.any() else np.nan
             buf['dist'].append(dm)
@@ -116,7 +121,7 @@ def main():
         if len(buf['shots']) >= CHUNK or sid == a.n:
             fn = os.path.join(a.out, f's{a.seed:04d}_{n_chunk:04d}.npz')
             np.savez_compressed(fn, dist=np.stack(buf['dist']), ent=np.stack(buf['ent']), frames=np.array(buf['frames']),
-                                traj=np.array(buf['traj']), shots=json.dumps(buf['shots'], ensure_ascii=False))
+                                traj=np.array(buf['traj']), shots=json.dumps(buf['shots'], ensure_ascii=False), geometry_id=geometry_id)
             n_chunk += 1
             buf = dict(dist=[], ent=[], frames=[], traj=[], shots=[])
         if sid % a.log_every == 0 or sid == a.n:

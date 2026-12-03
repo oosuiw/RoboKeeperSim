@@ -17,7 +17,9 @@ def test_overlapping_scan_uses_historical_pose_instead_of_future_pose():
     reference = KeeperModel()
     reference.command(70., 0.)
     expected = reference.advance_to(t)
-    assert t == pytest.approx(.0690532885240074)
+    # Saved SDK pattern first valid chunk midpoint: block 143.
+    from rk_sim.airy_geometry import BLOCK_S
+    assert t == pytest.approx(e.timing.phase + 143 * BLOCK_S)
     # The previous code supplied 14.6585° instead of ~11.8248° here.
     assert actual == pytest.approx(expected, abs=.002)
     assert actual < 12.

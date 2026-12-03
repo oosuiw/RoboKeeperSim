@@ -1,11 +1,13 @@
-# 실기 절차 재현: P1(8.5 m) 에 공을 올려 두고 4.0 s 뒤(DIFOP 준비 2 s + P1 안정 판정 포함) 골문 왼쪽 위(y=-0.9, z=0.8)로 15 m/s 슛.
+# P1(8.5 m) 바닥에 공을 놓고 4.0 s 뒤 골문 왼쪽 위(y=-0.9, z=0.8)로 15 m/s 슛.
+# 현재 센서·인지 설정에서 바닥 공의 P1 포착은 별도 확인이 필요하다.
 # 추적기는 placement(x 7.5~9.0) → tracking_start(x<7.8) 순서를 요구하므로 place_before 가 필요하다.
 duration: 6.0
 goal_x: 0.0
 ball:
   mode: shot
   place_before: true
-  pos: [8.5, 0.0, 0.29]
+  pos: [8.5, 0.0, -0.105]
+  on_ground: true
   target: [0.0, -0.9, 0.8]
   speed_x: 15.0
   t_launch: 4.0

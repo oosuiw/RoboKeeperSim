@@ -35,10 +35,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from rk_sim.runner import DEFAULT_COND, ShotSequencer, make_engine, merge_cond  # noqa: E402
-from rl.common import SENSORS  # noqa: E402
+from rl.common import SENSORS, frame_points  # noqa: E402
 from rl.decide import LIMIT, Actor, ang_stats  # noqa: E402
 from rl.oracle import GEO, fit_cross  # noqa: E402
-from rl.perc import CI, TT, R, Net  # noqa: E402
+from rl.perc import CI, GEOMETRY_ID, Net, load_checkpoint  # noqa: E402
 from rl.track import K, NF, STACK, TrackNet  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -48,33 +48,49 @@ STAGES = ('전처리', '인지망', '검출 해석', 'TrackNet', 'PPO', '합계'
 
 
 # ---------------------------------------------------------------- 추론기
+def live_points(dist_mm, sensor, surface_xyz=None):
+    if surface_xyz is None:
+        return frame_points(dist_mm, sensor, CI)
+    c = CI[SENSORS[sensor]]
+    valid = (dist_mm > 0) & np.isfinite(surface_xyz).all(axis=-1)
+    points = surface_xyz @ c['T'][:3, :3].astype(np.float32).T + c['T'][:3, 3].astype(np.float32)
+    points[~valid] = 0.
+    return points, valid
+
+
+def surface_ranges_mm(xyz, sensor):
+    """SDK range is measured from the optical origin, not the sensor frame origin."""
+    origin = CI[SENSORS[sensor]]['origins']
+    distance = np.linalg.norm(xyz - origin, axis=-1)
+    return np.where(np.isfinite(distance), np.rint(distance / .005) * 5, 0).astype(np.uint32)
+
+
 class Perception:
-    """frame_input + Net + decode 를 GPU 한 번에 (CPU 왕복은 거리 업로드 1번, 결과 6개 다운로드 1번)."""
+    """공통 SDK 좌표 복원 → GPU Net·decode. ROS 입력은 수신한 표면 XYZ를 보존한다."""
 
     def __init__(self, ckpt, bg_npz, dev, half=False):
         self.dev, self.half = dev, half
         self.net = Net().to(dev).eval()
-        self.net.load_state_dict(torch.load(ckpt, map_location=dev))
+        load_checkpoint(self.net, ckpt, dev)
         if half:
             self.net.half()
-        z = np.load(bg_npz)
-        self.bg = {i: torch.from_numpy(z[f'bg{i}'].astype(np.float32)).to(dev) for i in range(2)}
-        self.dirs = {i: torch.from_numpy(CI[k]['dirs']).to(dev) for i, k in enumerate(SENSORS)}
-        self.R = {i: torch.from_numpy(R[k]).to(dev) for i, k in enumerate(SENSORS)}
-        self.T = {i: torch.from_numpy(TT[k]).to(dev) for i, k in enumerate(SENSORS)}
+        with np.load(bg_npz) as z:
+            if 'geometry_id' not in z or str(z['geometry_id']) != GEOMETRY_ID:
+                raise ValueError('Live background beam geometry mismatch; use a matching SDK model and background')
+            self.bg = {i: torch.from_numpy(z[f'bg{i}'].astype(np.float32)).to(dev) for i in range(2)}
         self.block_t = {i: CI[k]['block_t'] for i, k in enumerate(SENSORS)}
         self.cols = torch.arange(448, device=dev, dtype=torch.float32)[None, :]
         torch.backends.cudnn.benchmark = True
 
     @torch.inference_mode()
-    def __call__(self, dist_mm, s, tm, ts_rel=None):
+    def __call__(self, dist_mm, s, tm, ts_rel=None, surface_xyz=None):
         """ts_rel (48,448) float32 이 있으면 공 셀 가중 평균 시각(상대)도 낸다 (ROS 모드: 점별 timestamp)."""
         t0 = time.perf_counter()
         d = torch.from_numpy(dist_mm.astype(np.int32)).to(self.dev, non_blocking=True)
         r = d.float() / 1000.0
-        m = d > 0
-        P = (self.dirs[s] * r[..., None]) @ self.R[s].T + self.T[s]
-        P = P * m[..., None]
+        points, valid = live_points(dist_mm, s, surface_xyz)
+        P = torch.from_numpy(points).to(self.dev, non_blocking=True)
+        m = torch.from_numpy(valid).to(self.dev, non_blocking=True)
         b = self.bg[s]
         res = torch.where(m & (b > 0), (b - r).clamp(-1.0, 3.0), torch.where(m, 3.0, 0.0))
         x = torch.stack([P[..., 0] / 10.0, P[..., 1] / 5.0, P[..., 2] / 2.0, m.float(), res, torch.full_like(r, float(s))])[None]
@@ -607,13 +623,13 @@ def run_ros(a, perc, brain):
         ok = (rows >= 0) & (rows < msg.height)
         sub = arr[np.clip(rows, 0, msg.height - 1)][:, r]                # (448, 48) 구조체 — 필요한 점만
         xyz = np.stack([sub['x'], sub['y'], sub['z']], -1).astype(np.float32)
-        d = np.linalg.norm(xyz, axis=-1)
-        d[~ok] = np.nan
-        dm = np.where(np.isfinite(d), np.clip(d * 1000.0, 1, 65535), 0).astype(np.uint16).T
+        xyz[~ok] = np.nan
+        surface_xyz = xyz.transpose(1, 0, 2)
+        dm = surface_ranges_mm(surface_xyz, s)
         tsr = np.where(ok[:, None], sub['timestamp'] - t_head, 0.0).astype(np.float32).T
         tsr = np.nan_to_num(tsr)
         t_conv = time.perf_counter()
-        v, prob = perc(dm, s, tm, tsr)
+        v, prob = perc(dm, s, tm, tsr, surface_xyz=surface_xyz)
         tm['전처리'] += t_conv - tp0                                   # 메시지 → 크롭 변환 포함
         t_det = t_head + v[6] if v[1] >= 1 and np.isfinite(v[6]) else np.nan
         t_now = t_recv + STACK
@@ -846,7 +862,7 @@ def main():
             s = SENSORS.index(key)
             b, r = idx[key]
             dm = fr.distance[np.ix_(b, r)].T
-            dm = np.where(np.isfinite(dm), np.clip(dm * 1000.0, 1, 65535), 0).astype(np.uint16)
+            dm = np.where(np.isfinite(dm), np.rint(dm * 1000.0), 0).astype(np.uint32)
             # ---- 추론 (벽시계 측정)
             tm = {}
             tw = time.perf_counter()

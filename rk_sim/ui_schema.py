@@ -22,7 +22,7 @@ I = dict(bullseye=0xf140, stopwatch=0xf2f2, gauge=0xf625, sliders=0xf1de, eye=0x
 MODE_KO_ALL = dict(MODE_KO)
 GROUP_KO = {'shot': '슛', 'keeper': '키퍼', 'sensor': '센서', 'scene': '장면', 'ros': 'ROS', 'test': '시험'}
 KEY_KO = {'auto': '자동 연속', 'n': '슛 횟수', 'seed': '시드', 'rand_seed': '시드 랜덤', 'x0': 'P1 x', 'x0_jitter': 'P1 x 흔들림',
-          'y0_jitter': 'P1 y 흔들림', 'z0': 'P1 높이', 'hold': 'P1 정지', 'settle': '통과 뒤 대기', 'interval': '슛 간격', 'warmup': '준비',
+          'y0_jitter': 'P1 y 흔들림', 'hold': 'P1 정지', 'settle': '통과 뒤 대기', 'interval': '슛 간격', 'warmup': '준비',
           'fixed': '고정 표적', 'y': '표적 y', 'h': '표적 높이', 'speed': '속도', 'speed_min': '속도 최소', 'speed_max': '속도 최대',
           'y_min': 'y 최소', 'y_max': 'y 최대', 'h_min': '높이 최소', 'h_max': '높이 최대', 'spin_rate': '회전 크기', 'mode': '궤적', 'level': '슛 수준', 'spin': '회전 유형',
           'lv_u12': '초등 포함', 'lv_hs': '고등 포함', 'lv_amateur': '아마추어 포함', 'lv_pro': '프로 포함', 'lv_custom': '직접 범위 포함',
@@ -105,7 +105,7 @@ def tabs(be, mode=None, start=False):
                                  _f('shot.kicker_h_max', '키 최대', 1.4, 2.1, '%.2f m', 0.01, enable='shot.kicker', expand=True)]),
             dict(t='choice', k='shot.kicker_clip', label='클립', opts=[['random', '무작위']] + [[n, n] for n in mocap.clip_names()], enable='shot.kicker'),
             dict(t='seg', k='shot.kicker_foot', label='차는 발', opts=[['random', '무작위'], ['right', '오른발'], ['left', '왼발']], enable='shot.kicker'),
-            dict(t='note', text='공이 받침대(바닥 위 0.5 m) 위라 발 높이는 안 맞는다. 접촉 수평 위치만 맞춤')]),
+            dict(t='note', text='공은 바닥에 놓고 시작한다. 모션캡처 발의 접촉 높이는 클립에 따라 다를 수 있다')]),
         _card('슛 생성', 'futbol', (
             [_b('shot.auto', '자동 연속 슛 (개발)', tip='켜면 공 배치 → 킥 → 정리를 끝없이 반복. 시험 모드는 슛 횟수만큼 자동')] if mode != 'test' else []) + [
             _i('shot.seed', '시드', 0, 2 ** 31 - 1),
@@ -121,6 +121,7 @@ def tabs(be, mode=None, start=False):
                 _f('shot.h_max', '높이 최대', 0.11, 1.9, '%.2f m', 0.05, enable='!shot.fixed')]),
             dict(t='choice', k='shot.mode', label='궤적', opts=[['fly', '직접 비행'], ['bounce', '한 번 바운드'], ['roll', '굴림']])]),
         _card('P1 배치 · 타이밍', 'stopwatch', [
+            dict(t='note', text='공 중심 높이는 바닥 높이 + 공 반지름으로 자동 설정'),
             _f('shot.x0', 'P1 x', 7.5, 9.0, '%.2f m', 0.05, tip='실기 추적기는 x 7.5~9.0 에서 정지 관측 뒤 x<7.8 통과 시 추적 시작'),
             _f('shot.x0_jitter', 'P1 x 흔들림', 0, 0.3, '%.2f m', 0.01),
             _f('shot.y0_jitter', 'P1 y 흔들림', 0, 0.3, '%.2f m', 0.01),
@@ -188,7 +189,7 @@ def tabs(be, mode=None, start=False):
             _f('scene.pivot_height', '피벗 높이', 0.1, 0.6, '%.2f m', 0.01),
             _f('scene.ball_radius', '공 반지름', 0.05, 0.15, '%.3f m', 0.001)]),
         _card('실내', 'house', [
-            _f('scene.floor_z', '바닥 z (base_link)', -0.5, 0.0, '%.2f m', 0.01, tip='실기 정지 공(중심 z 0.29)에서 역산한 −0.21 이 기본. 구역 각이 이 값에 의존'),
+            _f('scene.floor_z', '바닥 z (base_link)', -0.5, 0.0, '%.2f m', 0.01, tip='기본 −0.21 m는 미측량 가정값. 공 배치·구역 각·충돌 판정에 함께 적용'),
             _f('scene.wall_y', '측벽 |y|', 2.0, 8.0, '%.1f m', 0.1),
             _f('scene.ceiling_z', '천장 z', 2.0, 6.0, '%.1f m', 0.1),
             _f('scene.wall_front_x', '전방 벽 x', 9.5, 20.0, '%.1f m', 0.1),

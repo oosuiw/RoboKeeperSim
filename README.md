@@ -63,12 +63,12 @@ ROS 2 Humble 이 깔려 있으면 토픽을 바로 내보내고 `/robokeeper/inf
 
 ## 센서
 
-라이다는 [RGL](https://github.com/RobotecAI/RobotecGPULidar)로 GPU 광선 추적을 합니다. 셀별 방향표, 발행 타이밍, 결손 패턴은 실제 bag 에서 추출했고,
-장착 위치는 실제 TF 값입니다. 느린 부분(레이캐스트 → 서브레이 strongest 선택 → 조직화 프레임)은 C++ 로 옮겨 두 센서를 실시간보다 빠르게 돌립니다.
+라이다는 [RGL](https://github.com/RobotecAI/RobotecGPULidar)로 GPU 광선 추적을 합니다. 빔은 저장된 원시 발사 방위각·장치별 DIFOP 각도표·SDK 광학 원점으로 만들고, 발행 타이밍과 결손 패턴은 bag 측정값을 사용합니다.
+장착 TF는 `config/sim_dual_lidar_calibration.yaml`이며 두 센서 Z는 사용자 지정 0.05m입니다. [검증 범위와 결과](docs/airy_beam_validation_20261203.md)를 참고하세요. 느린 부분(레이캐스트 → 서브레이 strongest 선택 → 조직화 프레임)은 C++ 로 옮겨 두 센서를 실시간보다 빠르게 돌립니다.
 
 | 항목 | 내용 |
 |---|---|
-| **RoboSense Airy × 2** | 96 링 반구형(1.4~88°), 방위 900 블록(0.4°), 10 Hz. 두 센서가 50 ms 교대로 발행 |
+| **RoboSense Airy × 2** | 96 채널, 장치별 보정 고도각(약 −0.24~88.68°), 방위 900 블록(0.4°), 10 Hz. 두 센서가 50 ms 교대로 발행 |
 | 토픽 형식 | rslidar_sdk 와 같은 조직화 `PointCloud2`(900×96, point_step 27 B, x y z intensity ring timestamp) + DIFOP 패킷 1 Hz + `/tf_static` |
 | 타이밍 | bag 측정값: 발행 지연, 주기 지터, 앞 블록 결손(10 % 프레임), 뒤 블록 탈락 확률(`config/airy_timing.json`) |
 | 잡음·열화 | 거리 잡음, 입사각 컷, 세기 모델(임시), 서브레이 발산 0.20° × 7 |
@@ -111,6 +111,7 @@ ROS 2 Humble 이 깔려 있으면 토픽을 바로 내보내고 `/robokeeper/inf
   `rl/perc.py` 레인지 이미지 공 검출 모델, `rl/track.py` 통과점 예측, `rl/decide.py` 결정층(PPO). 진행 중인 실험 코드입니다.
 - `rl/live_infer.py` 학습한 가중치로 심을 닫힌 고리로 돌리며 추론 과정을 실시간으로 보여 줍니다(ROS 없음). 가중치 4개
   (`perc_best.pt`, `track.pt`, `ppo.pt`, `bg.npz`)를 `results/rl/models/` 에 두고 `python3 rl/live_infer.py` (q 끝, space 멈춤).
+  인지 가중치와 배경은 현재 SDK 빔 설정 식별자가 일치해야 하며, 이전 빔으로 학습한 가중치는 새 심에 바로 적용하지 않습니다.
   `--source ros` 를 주면 같은 추론이 토픽(`/lidar1/points`, `/lidar2/points` → `/robokeeper/infer/target_angle_deg`)으로 붙어
   AppImage(ROS 모드)나 실제 장비를 조종합니다. 실제 장비는 `--profile real` (먼저 `--no-publish` 로 관찰만 권장).
 - 모델 설계와 검토: [모델 제안 v2](docs/e2e_model_proposal.md)(하이브리드·결정층), [Self-play RL 계획](docs/selfplay_rl_plan.md).

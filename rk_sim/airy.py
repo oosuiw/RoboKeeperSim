@@ -1,15 +1,16 @@
 """RoboSense Airy 센서 모델 (RGL 레이캐스트 기반).
 
-실기 bag에서 추출한 패턴(config/airy_pattern.npz)을 그대로 쓴다.
+저장된 원시 발사 방위각과 장치별 DIFOP 각도표, SDK 광학 원점으로 광선을 만든다.
 - 프레임 = n_blocks(900) 블록 x 96 링. 블록 간격 block_dt(≈111 us), 한 프레임 ≈100 ms.
-- 블록 방위 az(t) = start_az(180°) + omega(≈-3590°/s) * t. 링마다 고도각과 방위 오프셋이 있다.
-- 드라이버 설정(start_angle -90, end_angle 90)대로 점 자체의 방위가 [-90°, 90°] 밖이면 NaN.
+- 10Hz 정상 모드: 명목 블록당 0.4°, 기록된 0.39/0.41° 변동과 채널별 SDK 보간을 포함한다.
+- SDK 정수 방위각 창을 적용한다(센서 좌표에서 -90° 제외, +90° 포함).
 - 점별 timestamp = 프레임 시작 + 블록 시각 (+ 링 순서 미세 지연). header.stamp = 프레임 시작(ts_first_point).
 - 움직이는 물체를 위해 블록을 chunk 단위로 나눠 캐스팅하고, 매 chunk 전에 scene_update(t)를 호출한다.
 """
 import numpy as np
 
 from . import rgl
+from .airy_geometry import BLOCK_S, CHANNEL_US, load_calibration, ray_table, sdk_points
 
 N_RINGS = 96
 # 실기 PointCloud2 레이아웃 (rslidar_sdk RSAIRY, point_step 27)
@@ -18,19 +19,22 @@ POINT_DTYPE = np.dtype([('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('intensity', 
 
 
 class AiryPattern:
-    """셀(블록 x 링)별 광선 방향표. tools/extract_airy_pattern.py 가 만든 npz 를 읽는다."""
+    """Frame layout from NPZ; rays use saved device DIFOP and SDK geometry."""
 
     def __init__(self, npz_path, key='lidar1', window_deg=(-90.0, 90.0)):
-        d = np.load(npz_path)
         self.key = key
-        self.dir = d[f'{key}_dir'].astype(np.float64)                 # (B,96,3) 센서 좌표 단위 방향
-        self.n_blocks = self.dir.shape[0]
-        self.ring_order = d[f'{key}_ring_order'].astype(np.uint16)   # (96,)
-        self.omega = np.radians(float(d[f'{key}_omega_deg_s']))      # rad/s (음수 = 시계 방향)
-        self.block_dt = float(d[f'{key}_block_dt_s'])
-        self.start_az = np.radians(float(d[f'{key}_start_az_deg']))
+        with np.load(npz_path) as d:
+            self.n_blocks = d[f'{key}_dir'].shape[0]
+            if f'{key}_azimuth_units' not in d:
+                raise ValueError('SDK raw-azimuth pattern required; see tools/build_airy_pattern.py')
+            azimuth_units = d[f'{key}_azimuth_units']
+        self.calibration = load_calibration(key)
+        self.block_dt = BLOCK_S
+        self.omega = np.radians(-.4) / self.block_dt
+        self.start_az = np.radians(-self.calibration['scan_start_azimuth_units'] * .01)
+        self.azimuth_units, self.origins, self.dir, self.ring_order = ray_table(
+            self.calibration, self.n_blocks, azimuth_units)
         self.window = np.radians(window_deg)
-        self.hit_freq = d[f'{key}_hit_freq'] if f'{key}_hit_freq' in d else None
         self.elev = np.arcsin(np.clip(self.dir[..., 2], -1, 1))     # (B,96)
 
     @property
@@ -48,8 +52,14 @@ class AiryPattern:
         return np.arctan2(self.dir[..., 1], self.dir[..., 0])
 
     def valid_mask(self):
-        az = self.point_az()
-        return (az >= self.window[0]) & (az <= self.window[1])
+        horizontal = np.rint(np.asarray(self.calibration['horizontal_deg']) * 100).astype(int)
+        angle = (self.azimuth_units + horizontal) % 36000
+        start = int(round(-np.degrees(self.window[1]) * 100)) % 36000
+        end = int(round(-np.degrees(self.window[0]) * 100)) % 36000
+        if start == end:
+            return np.ones(angle.shape, dtype=bool)
+        return ((angle >= start) | (angle < end) if start > end
+                else (angle >= start) & (angle < end))
 
     def directions(self):
         """(n_blocks, 96, 3) 센서 좌표계 단위 방향."""
@@ -135,12 +145,12 @@ class AirySensor:
     FIELDS = [rgl.XYZ_VEC3_F32, rgl.DISTANCE_F32, rgl.RAY_IDX_U32, rgl.ENTITY_ID_I32, rgl.INCIDENT_ANGLE_F32]
 
     def __init__(self, pattern, T_base_sensor, sensor_id, frame_id, chunk_blocks=10,
-                 range_m=(0.2, 200.0), range_noise_sd=0.01, intensity_model=None,
+                 range_m=(0.2, 81.915), range_noise_sd=0.01, intensity_model=None,
                  dropout_incident_deg=80.0, seed=0, ring_fire_dt=1.0e-6,
                  beam_div_deg=0.0, n_subrays=7, return_mode='strongest', backend='auto', ring_offsets=None):
         """beam_div_deg: 빔 발산 반각. 0 이면 중심 광선 하나. >0 이면 중심 + 원뿔 둘레 (n_subrays-1) 개 서브레이를
         쏘고 return_mode 로 하나의 반환을 고른다. strongest = 서브레이 가중 수가 가장 많은 개체(거리 비슷한 묶음),
-        first = 가장 가까운 묶음, last = 가장 먼 묶음. 보고 점은 중심 광선 방향 x 선택 묶음의 평균 거리."""
+        first = 가장 가까운 묶음, last = 가장 먼 묶음. 보고 점은 SDK 광학 원점 + 중심 방향 × 선택 거리(5mm 양자화)."""
         self.p = pattern
         self.beam_div = np.radians(beam_div_deg)
         self.n_sub = int(n_subrays) if beam_div_deg > 0 else 1
@@ -160,12 +170,12 @@ class AirySensor:
         self.dropout_cos = np.cos(np.radians(dropout_incident_deg))
         self.rng = np.random.default_rng(seed)
         self.ring_fire_dt = ring_fire_dt
-        # 블록 안 링 발사 오프셋 (s). 주면 bag 측정값(8링 x 12그룹), 없으면 ring_fire_dt 등간격
+        # 발행 지터와 분리된 SDK normal-mode 채널 발사 오프셋 (8채널 × 12그룹).
         self.ring_offsets = (np.asarray(ring_offsets, float) if ring_offsets is not None
-                             else np.arange(N_RINGS) * ring_fire_dt)
+                             else CHANNEL_US.astype(np.float64) / 1_000_000)
         dirs = self.p.directions()                       # (B,96,3)
         self.valid = self.p.valid_mask()                 # (B,96)
-        self.center_dirs = dirs                          # 보고 점 = 중심 방향 x 거리 (센서 좌표)
+        self.center_dirs = dirs
         blocks_valid = np.where(self.valid.any(axis=1))[0]
         # 유효 블록을 연속 구간으로 묶고 chunk 로 나눔
         self.chunks = []                                 # (blk0, blk1) 반개구간
@@ -182,7 +192,7 @@ class AirySensor:
         self.backend = backend
         if backend == 'cpp':
             from .airy_core import AiryCore
-            self.core = AiryCore(dirs, self.valid, self.p.block_times(), chunk_blocks=self.chunk_blocks, range_m=range_m,
+            self.core = AiryCore(dirs, self.p.origins, self.valid, self.p.block_times(), chunk_blocks=self.chunk_blocks, range_m=range_m,
                                  beam_div_rad=float(self.beam_div), n_sub=self.n_sub, sensor_id=self.sensor_id,
                                  return_mode=return_mode, range_noise_sd=self.range_noise_sd, seed=seed,
                                  dropout_cos=float(self.dropout_cos), refl_lut=self._refl_lut)
@@ -195,6 +205,7 @@ class AirySensor:
             az = np.arctan2(d[:, 1], d[:, 0])
             el = np.arcsin(np.clip(d[:, 2], -1, 1))
             poses = rgl.ray_poses_from_angles(az, el)
+            poses[:, :3, 3] = np.repeat(self.p.origins[b0:b1].reshape(-1, 3), self.n_sub, axis=0)
             self.graphs.append(rgl.RaycastGraph(poses, rng_arr, self.FIELDS, self.sensor_id))
         self.block_times = self.p.block_times()
 
@@ -242,7 +253,9 @@ class AirySensor:
         Ws = np.take_along_axis(W, order, 1)
         Hs = np.take_along_axis(hit, order, 1)
         brk = np.zeros_like(Ds, dtype=bool)
-        brk[:, 1:] = (Ds[:, 1:] - Ds[:, :-1]) > 0.10
+        gaps = np.zeros_like(Ds[:, 1:])
+        np.subtract(Ds[:, 1:], Ds[:, :-1], out=gaps, where=Hs[:, 1:] & Hs[:, :-1])
+        brk[:, 1:] = gaps > 0.10
         gid = np.cumsum(brk, axis=1)                        # (R,S) 묶음 번호, 거리순
         gid = np.where(Hs, gid, S)                          # 미히트는 무효 묶음 S
         R = len(rows)
@@ -258,8 +271,8 @@ class AirySensor:
             chosen = P.argmax(axis=1)
         sel = (gid == chosen[:, None])
         wsum = (Ws * sel).sum(axis=1)
-        d_out = (Ds * Ws * sel).sum(axis=1) / wsum
-        i_out = (Is * Ws * sel).sum(axis=1) / wsum
+        d_out = np.where(sel, Ds * Ws, 0.).sum(axis=1) / wsum
+        i_out = np.where(sel, Is * Ws, 0.).sum(axis=1) / wsum
         e_out = Es[np.arange(R), np.argmax(Ws * sel, axis=1)]
         return (rows.astype(np.int64), d_out.astype(np.float32), e_out.astype(np.int32), i_out.astype(np.float32),
                 (wsum / (S + 1)).astype(np.float32))
@@ -276,13 +289,10 @@ class AirySensor:
         fr.timestamp[:] = t_start + self.block_times[:, None] + self.ring_offsets[None, :]
         if self.core is not None:
             dist, ent, inc, wgt = self.core.capture(T_ws, t_start, scene_update)
-            ok = np.isfinite(dist)
-            blk, ring = np.nonzero(ok)
-            d = dist[ok]
-            fr.xyz[blk, ring] = (self.center_dirs[blk, ring] * d[:, None]).astype(np.float32)
-            fr.distance[blk, ring] = d
-            fr.entity[blk, ring] = ent[ok]
-            fr.intensity[blk, ring] = self.intensity_model(ent[ok], inc[ok], d, self.rng)
+            fr.xyz[:], distance, ok = sdk_points(dist, self.p.azimuth_units, self.p.calibration)
+            fr.distance[:] = np.where(ok, distance, np.nan)
+            fr.entity[:] = np.where(ok, ent, 0)
+            fr.intensity[ok] = self.intensity_model(ent[ok], inc[ok], distance[ok], self.rng)
             return fr
         for (b0, b1), g, tm in zip(self.chunks, self.graphs, self.chunk_mid_times()):
             t_abs = t_start + tm
@@ -312,11 +322,13 @@ class AirySensor:
             blk, ring, dist, ent, inc, wgt = blk[ok], ring[ok], dist[ok], ent[ok], inc[ok], wgt[ok]
             if self.range_noise_sd > 0:
                 dist = dist + self.rng.normal(0, self.range_noise_sd, len(dist)).astype(np.float32)
-            xyz = (self.center_dirs[blk, ring] * dist[:, None]).astype(np.float32)
-            fr.xyz[blk, ring] = xyz
             fr.distance[blk, ring] = dist
             fr.entity[blk, ring] = ent
             fr.intensity[blk, ring] = self.intensity_model(ent, inc, dist, self.rng)
+        fr.xyz[:], distance, ok = sdk_points(fr.distance, self.p.azimuth_units, self.p.calibration)
+        fr.distance[:] = np.where(ok, distance, np.nan)
+        fr.entity[~ok] = 0
+        fr.intensity[~ok] = np.nan
         return fr
 
     def destroy(self):

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""실기 bag에서 RoboSense Airy 광선 패턴을 셀(블록 x 링) 단위로 추출해 config/airy_pattern.npz 로 저장.
+"""관측 XYZ의 진단용 방향표를 config/airy_pattern_from_bag.npz로 저장한다.
+
+운영 빔은 build_airy_pattern.py로 원시 발사 방위각과 DIFOP에서 만든다.
 
 Airy 는 반구형 스캐너라 같은 링이라도 방위에 따라 고도각이 최대 1~2° 변한다. 그래서 링별 상수가 아니라
 셀별 단위 방향 벡터 표 dir[blk, ring] 을 만든다. 프레임마다 블록 수(859~900)가 달라 블록 인덱스가
@@ -115,7 +117,7 @@ def analyze(bags, topic, max_frames):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('bags', nargs='+')
-    ap.add_argument('-o', '--out', default=str(Path(__file__).resolve().parent.parent / 'config' / 'airy_pattern.npz'))
+    ap.add_argument('-o', '--out', default=str(Path(__file__).resolve().parent.parent / 'config' / 'airy_pattern_from_bag.npz'))
     ap.add_argument('-n', '--frames', type=int, default=100)
     args = ap.parse_args()
     out = {}

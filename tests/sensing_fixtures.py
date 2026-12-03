@@ -23,7 +23,8 @@ def airy_types():
         elif isinstance(node, ast.Assign) and any(
                 isinstance(t, ast.Name) and t.id in ('N_RINGS', 'POINT_DTYPE') for t in node.targets):
             wanted.append(node)
-    namespace = dict(np=np)
+    from rk_sim.airy_geometry import BLOCK_S, load_calibration, ray_table
+    namespace = dict(np=np, BLOCK_S=BLOCK_S, load_calibration=load_calibration, ray_table=ray_table)
     exec(compile(ast.Module(body=wanted, type_ignores=[]), 'production Airy types', 'exec'), namespace)
     return namespace['AiryPattern'], namespace['AiryFrame']
 

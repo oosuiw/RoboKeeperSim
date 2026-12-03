@@ -20,6 +20,7 @@ from geometry_msgs.msg import PointStamped, TransformStamped
 from tf2_msgs.msg import TFMessage
 
 from .airy import POINT_DTYPE
+from .airy_geometry import difop_packet
 
 FIELDS = [PointField(name='x', offset=0, datatype=PointField.FLOAT32, count=1),
           PointField(name='y', offset=4, datatype=PointField.FLOAT32, count=1),
@@ -222,20 +223,12 @@ class SimBridge(Node):
         if now < self._difop_next:
             return
         self._difop_next = now + 1.0
-        sec = int(now)
-        micros = int((now - sec) * 1e6)
-        data = bytearray(1248)
-        data[0:8] = bytes.fromhex('a5ff005a11115555')
-        data[301:303] = b'\x01\x01'                      # sync mode / status: E2E lock
-        data[303:309] = sec.to_bytes(6, 'big')
-        data[309:313] = micros.to_bytes(4, 'big')
-        data[1246:1248] = b'\x0f\xf0'
         for k, pub in self.pub_difop.items():
             m = self._RslidarPacket()
             m.header.stamp = to_stamp(now)
             m.header.frame_id = self.engine.sensors[k].frame_id
             m.is_difop = 1
-            m.data = array.array('B', bytes(data))
+            m.data = array.array('B', difop_packet(self.engine.sensors[k].p.calibration, now))
             pub.publish(m)
 
     def sim_time_for(self, t_wall):

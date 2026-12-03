@@ -4,6 +4,7 @@ goal_x: 0.0
 ball:
   mode: shot
   pos: [6.0, 0.3, -0.105]
+  on_ground: true
   target: [0.0, -0.9, 0.8]
   speed_x: 15.0
   t_launch: 0.5
