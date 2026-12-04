@@ -35,7 +35,7 @@ class RosLink:
 
     def _on_target(self, msg):
         n = self.node
-        ang = n.target_sign * float(msg.data)
+        ang = n.screen_target(msg.data)
         t_cmd = n.sim_time_for(time.time())
         self.status['target_n'] += 1
         self.seq.on_cmd(t_cmd, ang, 'ros')

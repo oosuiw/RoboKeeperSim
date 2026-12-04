@@ -13,7 +13,7 @@ from .engine import Engine
 from . import shots as shotprof
 from . import mocap
 from .evaluate import Geometry, Metrics, ShotRecord, ZONE_ANGLE
-from .keeper import KeeperModel
+from .keeper import ACCEPT_DEG, KeeperModel
 from .scene import DEFAULT_PARAMS
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,7 +29,7 @@ DEFAULT_COND = dict(
               sp_knuckle=True, sp_straight=True, sp_curve=True, sp_topspin=True, sp_backspin=True,
               h_min=0.25, h_max=1.8, spin_z=0.0, mode='fly'),
     keeper=dict(source='auto', ideal_delay=0.15, ideal_err=0,
-                dead_time=0.016, v_max=620.0, a_max=9000.0, limit=75.0, over_limit='fault',
+                dead_time=0.016, v_max=620.0, a_max=9000.0, limit=ACCEPT_DEG, over_limit='fault',
                 recovery_s=2.0, settle_s=2.0, tolerance=1.0, target_rpm=3000, return_rpm=3000),
     sensor=dict(beam_div=0.2, n_sub=7, range_noise=0.01, chunk=15, timing=True,
                 timing_profile='historical_20261110', dropout_deg=80.0,
@@ -139,9 +139,9 @@ class ShotSequencer:
         if src == 'manual' or self.effective_source() == src or (src == 'ros' and self.effective_source() == 'ros'):
             res = self.e.command_keeper(deg, t_cmd=t)
             if res == 'fault':
-                self.log(f'키퍼 FAULT: 목표각 {deg:+.1f}° 가 실기 수용 범위(±80°)를 넘음 → 실기 모터 노드는 비활성(수동 재활성 필요). 다음 슛 배치 때 해제')
+                self.log(f'키퍼 FAULT: 유효한 목표각 범위 ±{ACCEPT_DEG:g}° (수신 {deg:+g}°). 다음 슛 배치 때 해제')
             elif res == 'clamped':
-                self.log(f'키퍼 목표각 {deg:+.1f}° → ±{self.e.keeper.limit:.0f}° 로 클램프 ({src})')
+                self.log(f'키퍼 목표각 {deg:+.1f}° → ±{self.e.keeper.limit:g}° 로 클램프 ({src})')
             elif res == 'ignored':
                 self.log(f'키퍼 FAULT 상태라 명령 {deg:+.1f}° 무시 ({src})')
         if self.rec is not None and not self.rec.done:

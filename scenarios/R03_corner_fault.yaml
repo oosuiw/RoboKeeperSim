@@ -1,13 +1,12 @@
-# 회귀: 구역 1·12(대표각 ±82°) 슛. 실기 모터 노드는 |명령| > 80° 에 FAULT 라 기본(over_limit fault)이면 못 막는다.
-# 여기서는 clamp(±75°)로 두고 몸통이 구석을 막는지 본다. fault 동작 자체는 R01 의 로그로 확인.
-name: R03 구석 슛 (±75° 클램프)
-description: 구역 1·12 표적 4회, 80° 초과 명령을 ±75° 로 클램프했을 때 차단율.
+# 기본 FAULT 정책에서 양쪽 끝 구역의 ±82° 명령을 받아 차단하는지 확인한다.
+name: R03 구석 슛 (구역 1·12)
+description: 구역 1·12 표적 4회에서 ±82° 명령의 차단율.
 cond:
   shot: {seed: 7, hold: 1.0, settle: 1.0, interval: 0.5, warmup: 0.5}
-  keeper: {source: ideal, ideal_delay: 0.15, over_limit: clamp}
+  keeper: {source: ideal, ideal_delay: 0.15}
 shots:
   - [1.2, 0.45, 12.0, 0.0]
   - [-1.2, 0.45, 12.0, 0.0]
   - [1.0, 0.35, 10.0, 0.0]
   - [-0.9, 0.3, 14.0, 0.0]
-criteria: {min_block_rate: 0.5}
+criteria: {min_block_rate: 1.0}

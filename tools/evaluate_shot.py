@@ -26,9 +26,6 @@ def zone_of(angle):
     return 6 - int(a // 15) if a >= 0 else 7 + int((-a) // 15)
 
 
-ZONE_ANGLE = {k: 82.5 - 15 * (k - 1) for k in range(1, 13)}   # 구역 대표 화면각
-
-
 def blocked(y, z_base, keeper_screen_deg):
     """몸통(폭 0.55, 피벗 아래 0.26·위 2.04) 을 화면각만큼 돌렸을 때 공 원(r 0.105) 과 겹치면 True."""
     th = math.radians(keeper_screen_deg)

@@ -4,9 +4,9 @@
 오버슈트 약 3.5°, 안정 구간 시작 약 770 ms. 모델은 데드타임 → 가속도·속도 제한이 있는 PD 추종이며 매개변수는
 위 수치를 재현하도록 둔 임시값(부하 장착 실측을 받으면 교체).
 
-사이클(실기 angle_control.AngleCycle / node.on_angle 그대로):
-  - 목표각 수신: |각| ≤ 80° 면 ±limit(기본 75°, md1k_angle_tuned_unloaded.yaml) 로 클램프 → DEFEND.
-    |각| > 80° 면 실기는 ValueError → FAULT(비활성, 수동 재활성 필요). over_limit='fault' 가 그 동작, 'clamp' 는 클램프.
+사이클(실기 angle_control.AngleCycle 기반):
+  - 목표각 수신: |각| ≤ 82° 면 ±limit(기본 82°)로 클램프 → DEFEND. 몸통 회전은 ±82° 이내.
+    |각| > 82° 면 over_limit='fault' 에서 FAULT, 'clamp' 에서 목표각 한계를 적용한다.
   - DEFEND 에서 마지막 목표각 수신 뒤 recovery_s(2.0 s) 지나면 RECOVERY: 0° 로 복귀(return_rpm 속도).
   - RECOVERY 중 |각−0| ≤ tolerance(1.0°) 이고 정지 상태가 settle_s(2.0 s) 이어지면 IDLE.
   - RECOVERY/IDLE 중 새 목표각은 바로 받아 DEFEND. 전이 판정은 실기 피드백 폴링(50 Hz) 틱마다.
@@ -15,15 +15,17 @@ import collections
 
 import numpy as np
 
-ACCEPT_DEG = 80.0          # 실기 on_angle: 이 안이면 ±limit 로 클램프, 넘으면 FAULT
+ACCEPT_DEG = 82.0          # 시뮬레이터 명령 허용각 및 최대 회전각
 
 
 class KeeperModel:
     def __init__(self, dead_time=0.016, v_max_deg_s=620.0, a_max_deg_s2=9000.0, kp=180.0, kd=18.0,
-                 angle_limit_deg=75.0, dt=1e-3, output_sign=1.0, recovery_s=2.0, settle_s=2.0, tolerance_deg=1.0,
+                 angle_limit_deg=ACCEPT_DEG, dt=1e-3, output_sign=1.0, recovery_s=2.0, settle_s=2.0, tolerance_deg=1.0,
                  target_rpm=3000, return_rpm=3000, poll_dt=0.02, over_limit='fault'):
         self.dead_time, self.v_max, self.a_max = dead_time, v_max_deg_s, a_max_deg_s2
-        self.kp, self.kd, self.limit, self.dt = kp, kd, angle_limit_deg, dt
+        self.kp, self.kd, self.dt = kp, kd, dt
+        self.limit = float(np.clip(angle_limit_deg, 0.0, ACCEPT_DEG))
+        self.travel_limit = min(self.limit + 5.0, ACCEPT_DEG)
         self.output_sign = output_sign          # 화면 목표각 → 모터 부호 (실기 output_angle_sign=-1)
         self.recovery_s, self.settle_s, self.tolerance = recovery_s, settle_s, tolerance_deg
         self.return_scale = float(return_rpm) / float(target_rpm) if target_rpm else 1.0
@@ -46,16 +48,13 @@ class KeeperModel:
         if self.state == 'FAULT':
             return 'ignored'
         a = float(target_deg)
-        if not np.isfinite(a) or abs(a) > ACCEPT_DEG:
-            if self.over_limit == 'fault':
-                self.state = 'FAULT'
-                self.n_fault += 1
-                self._queue.clear()
-                self.target = self.angle             # 실기: 구동 정지(제동) — 현재 각 유지로 근사
-                return 'fault'
-            res = 'clamped'
-        else:
-            res = 'clamped' if abs(a) > self.limit else 'ok'
+        if np.isnan(a) or (self.over_limit == 'fault' and abs(a) > ACCEPT_DEG):
+            self.state = 'FAULT'
+            self.n_fault += 1
+            self._queue.clear()
+            self.target = self.angle                 # 실기: 구동 정지(제동) — 현재 각 유지로 근사
+            return 'fault'
+        res = 'clamped' if abs(a) > self.limit else 'ok'
         tgt = float(np.clip(a, -self.limit, self.limit))
         self._queue.append((t_cmd + self.dead_time, tgt))
         self.last_target_t = t_cmd
@@ -97,8 +96,8 @@ class KeeperModel:
         a = np.clip(self.kp * err - self.kd * self.rate, -self.a_max, self.a_max)
         self.rate = float(np.clip(self.rate + a * dt, -v_max, v_max))
         self.angle += self.rate * dt
-        if abs(self.angle) > self.limit + 5.0:          # 실기 BOUNDARY 80° 대응: 그 밖으론 못 감
-            self.angle = float(np.sign(self.angle) * (self.limit + 5.0))
+        if abs(self.angle) > self.travel_limit:
+            self.angle = float(np.sign(self.angle) * self.travel_limit)
             self.rate = 0.0
         self.t += dt
         self.log.append((self.t, self.angle, self.target))
@@ -131,5 +130,6 @@ def step_response_summary(target=70.0):
 if __name__ == '__main__':
     for tg in (70.0, -40.0):
         print(tg, step_response_summary(tg))
-    k = KeeperModel()
-    print('82.5 →', k.command(82.5, 0.0), k.state)
+    for tg in (ACCEPT_DEG, ACCEPT_DEG + 0.5):
+        k = KeeperModel()
+        print(tg, '→', k.command(tg, 0.0), k.state)

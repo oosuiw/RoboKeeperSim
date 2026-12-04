@@ -3,7 +3,7 @@
 
 셀(y, h)마다: P1(8.5 m)에서 그 점을 노린 직선 슛의 비행시간 t_cross(속도별, 항력 포함)와, 첫 명령이 출발 뒤 t_cmd 에 정답 각으로
 들어갔을 때 모터 모델이 t_cross 까지 도달하는 각을 비교해 "막히는 최대 속도"를 구한다. 기준: 몸통 사각형과 공 원이 겹치면 차단
-(rk_sim.evaluate.Geometry.blocked, 실제 스택의 각도 사이클과 같은 ±75° 클램프).
+(rk_sim.evaluate.Geometry.blocked, 시뮬레이터의 목표각 한계 ±82° 적용).
 
   python3 tools/plot_block_limits.py [--out results/block_limits.png] [--latencies 0 0.07 0.10 0.15 0.19]
 """
@@ -34,7 +34,7 @@ def t_cross_table(speeds, geo, h=1.0):
 
 
 def keeper_traj(target_deg, horizon=1.2, dt=1e-3):
-    """0°·IDLE 에서 t=0 에 target 명령 → 각(t) 표. 실제 스택 클램프(±75°) 포함."""
+    """0°·IDLE 에서 t=0 에 target 명령 → 각(t) 표. 목표각 한계를 적용한다."""
     k = KeeperModel(dt=dt, over_limit='clamp')
     k.command(target_deg, 0.0)
     k.advance_to(horizon)
@@ -123,7 +123,7 @@ def main():
             th = np.radians(15 * k)
             ax.plot([0, 3.0 * np.sin(th)], [pz, pz + 3.0 * np.cos(th)], color='white', lw=0.6, alpha=0.7)
         for zn in range(1, 13):
-            mid = np.radians(82.5 - 15 * (zn - 1))
+            mid = np.radians(90 - 15 * (zn - 0.5))
             r = 1.25 if abs(np.degrees(mid)) < 50 else 1.0
             yy, zz = r * np.sin(mid), pz + r * np.cos(mid)
             if abs(yy) < gw and 0 < zz < gh:
@@ -172,8 +172,8 @@ def main():
     cb = fig.colorbar(im, ax=axes.tolist(), fraction=0.018, pad=0.02, ticks=bounds)
     cb.set_label('막을 수 있는 최대 공 속도 (km/h, 162 = 상한)   초등 54 · 고등 83 · 프로 101', color='#ddd')
     cb.ax.tick_params(colors='#ccc')
-    fig.suptitle('로봇 키퍼 물리 차단 한계   P1 8.5 m 직선 슛 · 정답 각 명령 · 실제 모터 모델(±75° 클램프, 데드타임 16 ms, 620°/s, 9000°/s²)\n'
-                 '흰 선 12 구역 · 파선 정지 시 몸통(0.55 × 2.30 m) · 붉은 점선 아래 = 정답 각 80° 초과(실제 모터 노드 FAULT, MLP 구역 1·12 대표각 ±82°) · 진한 적색 = 지연 0 이어도 못 막음',
+    fig.suptitle(f'로봇 키퍼 물리 차단 한계   P1 8.5 m 직선 슛 · 정답 각 명령 · 모터 모델(±{ACCEPT_DEG:g}° 클램프, 데드타임 16 ms, 620°/s, 9000°/s²)\n'
+                 f'흰 선 12 구역 · 파선 정지 시 몸통(0.55 × 2.30 m) · 붉은 점선 아래 = 정답 각 {ACCEPT_DEG:g}° 초과 · 진한 적색 = 지연 0 이어도 못 막음',
                  fontsize=11, color='white', y=0.995)
     fig.subplots_adjust(top=0.90, hspace=0.32, wspace=0.22)
     os.makedirs(os.path.dirname(a.out) or '.', exist_ok=True)
@@ -199,7 +199,7 @@ def main():
                 th = np.radians(15 * k)
                 ax.plot([0, 3.0 * np.sin(th)], [pz, pz + 3.0 * np.cos(th)], color='white', lw=0.5, alpha=0.6)
             for zn in range(1, 13):
-                mid = np.radians(82.5 - 15 * (zn - 1)); rr = 1.25 if abs(np.degrees(mid)) < 50 else 1.0
+                mid = np.radians(90 - 15 * (zn - 0.5)); rr = 1.25 if abs(np.degrees(mid)) < 50 else 1.0
                 yy, zz = rr * np.sin(mid), pz + rr * np.cos(mid)
                 if abs(yy) < gw and 0 < zz < gh:
                     ax.text(yy, zz, str(zn), color='white', ha='center', va='center', fontsize=8, alpha=0.9)
@@ -216,8 +216,8 @@ def main():
             if c == 0:
                 ax.set_ylabel('높이 h (m)', color='#ddd')
     from matplotlib.patches import Patch
-    fig2.legend(handles=[Patch(color='#2a8f7a', label='막힘 (정답 각 명령, 모터 모델 도달)'), Patch(color='#c0392b', label='뚫림 (시간 부족 또는 ±75° 밖)'),
-                         Patch(color='#5a1010', label='정답 각 80° 초과 → 모터 노드 FAULT')],
+    fig2.legend(handles=[Patch(color='#2a8f7a', label='막힘 (정답 각 명령, 모터 모델 도달)'), Patch(color='#c0392b', label='뚫림 (시간 또는 회전각 부족)'),
+                         Patch(color='#5a1010', label=f'정답 각 {ACCEPT_DEG:g}° 초과 → FAULT 정책 적용 시')],
                 loc='lower center', ncol=3, fontsize=9, facecolor='#222', edgecolor='#444', labelcolor='white', bbox_to_anchor=(0.5, 0.0))
     fig2.suptitle('속도별 차단 지도   P1 8.5 m 직선 슛, 정답 각 명령, 실제 모터 모델', fontsize=12, color='white', y=0.995)
     fig2.subplots_adjust(top=0.92, bottom=0.08, hspace=0.35, wspace=0.15)
