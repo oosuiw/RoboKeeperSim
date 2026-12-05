@@ -504,9 +504,9 @@ func _build_zones() -> void:
 		c.append(Color(1, 1, 1, 0.6))
 	zones = _mi(_line_mat(true), _prim_mesh(Mesh.PRIMITIVE_LINES, p, c))
 	zones.visible = show["zones"]
-	# 구역 번호 라벨 (각 구역 대표각 방향, 틀 안쪽)
+	# 구역 번호 라벨 (각 구역의 기하학적 중앙, 틀 안쪽)
 	for k in range(1, 13):
-		var r := _zone_ray(82.5 - 15.0 * (k - 1))
+		var r := _zone_ray(90.0 - 15.0 * (k - 0.5))
 		var l := _label3d(str(k), Color(0.6, 1.0, 0.7))
 		l.position = r[0] + r[1] * minf(r[2] * 0.82, r[2] - 0.12)
 		l.font_size = 48

@@ -1,18 +1,21 @@
 """rk_sim/keeper.py 의 DEFEND 구간 동작을 배치(N 개 환경)로 벡터화한 모터 모델 (RL·결정층·오라클용).
 
-같은 식: 데드타임 → 목표 갱신, a = clip(kp·err − kd·rate, ±a_max), rate = clip(rate + a·dt, ±v_max), angle += rate·dt, ±(limit+5) 경계.
+같은 식: 데드타임 → 목표 갱신, a = clip(kp·err − kd·rate, ±a_max), rate = clip(rate + a·dt, ±v_max), angle += rate·dt, ±min(limit+5, 82°) 경계.
 슛 1회(< 1 s)만 다루므로 RECOVERY/IDLE 전이(2 s)는 넣지 않는다. 매개변수는 환경마다 다를 수 있다(도메인 랜덤화).
 rk_sim.keeper.KeeperModel 과의 일치는 rl/check_keeper_vec.py 로 확인.
 """
 import numpy as np
 
+from rk_sim.keeper import ACCEPT_DEG
+
 
 class KeeperVec:
-    def __init__(self, n, dead_time=0.016, v_max=620.0, a_max=9000.0, kp=180.0, kd=18.0, limit=75.0, dt=1e-3):
+    def __init__(self, n, dead_time=0.016, v_max=620.0, a_max=9000.0, kp=180.0, kd=18.0, limit=ACCEPT_DEG, dt=1e-3):
         f = lambda v: np.broadcast_to(np.asarray(v, np.float64), (n,)).copy()   # noqa: E731
         self.n, self.dt = n, dt
         self.dead, self.vmax, self.amax, self.kp, self.kd = f(dead_time), f(v_max), f(a_max), f(kp), f(kd)
-        self.limit = float(limit)
+        self.limit = float(np.clip(limit, 0.0, ACCEPT_DEG))
+        self.travel_limit = min(self.limit + 5.0, ACCEPT_DEG)
         self.angle = np.zeros(n)
         self.rate = np.zeros(n)
         self.target = np.zeros(n)
@@ -45,9 +48,9 @@ class KeeperVec:
             a = np.clip(self.kp * err - self.kd * self.rate, -self.amax, self.amax)
             self.rate = np.clip(self.rate + a * dt, -self.vmax, self.vmax)
             self.angle = self.angle + self.rate * dt
-            over = np.abs(self.angle) > self.limit + 5.0
+            over = np.abs(self.angle) > self.travel_limit
             if over.any():
-                self.angle = np.where(over, np.sign(self.angle) * (self.limit + 5.0), self.angle)
+                self.angle = np.where(over, np.sign(self.angle) * self.travel_limit, self.angle)
                 self.rate = np.where(over, 0.0, self.rate)
             self.t += dt
         return self.angle

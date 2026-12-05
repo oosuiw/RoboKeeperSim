@@ -10,6 +10,7 @@ import time
 import numpy as np
 
 from .evaluate import CRITERIA, CRITERIA_DEFAULT_VALUE, CRITERIA_KO, INT_CRITERIA
+from .keeper import ACCEPT_DEG
 from .runner import DEFAULT_COND, MODE_KO, SOURCE_KO
 from . import shots as SP
 from . import mocap
@@ -29,8 +30,8 @@ KEY_KO = {'auto': '자동 연속', 'n': '슛 횟수', 'seed': '시드', 'rand_se
           'kicker': '키커 표시', 'runup': '도움닫기 시간', 'deceive': '몸 방향 속임', 'kicker_clip': '키커 클립', 'kicker_foot': '차는 발',
           'kicker_h_min': '키 최소', 'kicker_h_max': '키 최대',
           'sp_knuckle': '무회전 포함', 'sp_straight': '직선 포함', 'sp_curve': '감아차기 포함', 'sp_topspin': '톱스핀 포함', 'sp_backspin': '백스핀 포함',
-          'source': '명령 출처', 'ideal_delay': '이상 응답 지연', 'ideal_err': '이상 응답 구역 오차', 'over_limit': '80° 초과 명령', 'recovery_s': '복귀 대기', 'settle_s': '정착 시간',
-          'tolerance': '정착 허용', 'target_rpm': '방어 RPM', 'return_rpm': '복귀 RPM', 'dead_time': '데드타임', 'v_max': '최고 속도', 'a_max': '최고 가속', 'limit': '각 한계',
+          'source': '명령 출처', 'ideal_delay': '이상 응답 지연', 'ideal_err': '이상 응답 구역 오차', 'over_limit': f'{ACCEPT_DEG:g}° 초과 명령', 'recovery_s': '복귀 대기', 'settle_s': '정착 시간',
+          'tolerance': '정착 허용', 'target_rpm': '방어 RPM', 'return_rpm': '복귀 RPM', 'dead_time': '데드타임', 'v_max': '최고 속도', 'a_max': '최고 가속', 'limit': '목표각 한계',
           'beam_div': '빔 발산', 'n_sub': '서브레이', 'range_noise': '거리 잡음', 'chunk': '청크', 'timing': 'bag 타이밍',
           'timing_profile': '타이밍 측정 조건',
           'dropout_deg': '입사각 컷', 'lidar1': 'lidar1', 'lidar2': 'lidar2', 'floor_z': '바닥 z', 'goal_x': '골대 x',
@@ -148,10 +149,11 @@ def tabs(be, mode=None, start=False):
             _f('keeper.v_max', '최고 각속도', 100, 1500, '%.0f °/s', 10),
             _f('keeper.a_max', '최고 각가속도', 1000, 30000, '%.0f °/s²', 100),
             dict(t='note', text='실측(무부하 ±80°): 첫 움직임 29 ms, 목표 통과 265 ms, 오버슈트 3.5°. 기본값은 이를 재현하는 임시값')]),
-        _card('실기 각도 사이클 (robokeeper_control_MD1k)', 'rotate', [
-            _f('keeper.limit', '각 한계 (±)', 30, 75, '%.0f°', 0.5, tip='실기 md1k_angle_tuned_unloaded.yaml ±75°, 부하 설정 ±37.5°. |명령| ≤ 80° 면 이 값으로 클램프'),
-            dict(t='seg', k='keeper.over_limit', label='80° 초과 명령', opts=[['fault', 'FAULT (실기)'], ['clamp', '클램프']],
-                 tip='실기 노드는 |각| > 80° 명령에 ValueError → FAULT(비활성). 구역 1·12 대표각 82.5° 가 여기에 해당'),
+        _card('키퍼 각도 사이클', 'rotate', [
+            _f('keeper.limit', '목표각 한계 (±)', 30, ACCEPT_DEG, '%.1f°', 0.5,
+               tip=f'기본 목표각 한계와 최대 몸통 회전각은 ±{ACCEPT_DEG:g}°'),
+            dict(t='seg', k='keeper.over_limit', label=KEY_KO['over_limit'], opts=[['fault', 'FAULT'], ['clamp', '클램프']],
+                 tip=f'구역 1·12는 ±{ACCEPT_DEG:g}°로 명령한다. 이 범위를 넘는 명령은 FAULT 처리하거나 목표각 한계로 클램프한다'),
             _f('keeper.recovery_s', '마지막 명령 뒤 복귀 대기', 0, 5, '%.1f s', 0.1, tip='recovery_duration_s. DEFEND 유지 시간'),
             _f('keeper.settle_s', '0° 정착 → IDLE', 0, 5, '%.1f s', 0.1, tip='idle_duration_s'),
             _f('keeper.tolerance', '정착 허용 오차', 0.2, 5, '%.1f°', 0.1),

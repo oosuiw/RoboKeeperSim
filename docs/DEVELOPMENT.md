@@ -71,7 +71,7 @@ cpp/airy_core.cpp          C++ 핫패스: RGL 레이캐스트 + 서브레이 str
 rk_sim/airy.py             AiryPattern(셀별 방향표), AirySensor(backend auto|cpp|python), AiryFrame
 rk_sim/scene.py            실내·골대·몸통·공·키커 메시 (개체 ID: FLOOR 1 CEILING 2 WALL 3 GOAL 4 BODY 5 BALL 6 PROP 7 KICKER 8)
 rk_sim/ball.py             공 물리 (RK4, 항력, 마그누스, 너클, 바운드/굴림), solve_shot(표적 → 초속)
-rk_sim/keeper.py           MD1K 응답 모델 + 실제 각도 사이클 (±75°, 80° 초과 FAULT, 복귀)
+rk_sim/keeper.py           MD1K 응답 모델 + 키퍼 각도 사이클 (목표각·몸통 회전 최대 ±82°, 복귀)
 rk_sim/shots.py            슛 수준·회전 프로파일
 rk_sim/mocap.py            CMU 모캡 키커 (assets/mocap/cmu)
 rk_sim/engine.py           센서 2대 + 씬 + 공 + 키퍼를 시간 순으로 진행
@@ -91,7 +91,6 @@ packaging/                 AppImage 빌드, AppRun, 아이콘, 제3자 고지
 - 세기(intensity) 모델: 미보정. 거리·기하는 bag 과 맞췄으나 세기는 임시 곡선.
 - 키퍼 모터 매개변수: 무부하 실측 근사. 부하 장착 실측(수신 → ±2° 중앙값 318 ms)보다 약간 빠름.
 - 바닥 z −0.21 m와 골대 깊이 1.8 m는 가정값. 라이다 회전은 저장 TF, 두 센서 Z는 사용자 지정 0.05m다. 공은 바닥에서 출발하며 받침대는 제거했다. 모캡 발 접촉 높이는 클립에 따라 다르다.
-- 실기 스택 발견 사항: MLP 구역 1·12 대표각 ±82° 가 모터 노드 FAULT 기준(80°)을 넘음 (실기 미수정, 심은 그대로 재현).
 
 
 ## Airy 빔 기하 및 장착 TF

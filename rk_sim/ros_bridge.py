@@ -9,6 +9,7 @@
   (모터각 = -화면각) 을 되돌리기 위해 target_sign=-1 을 곱한다. 엔진·정답 토픽의 키퍼각은 모두 화면각이다.
 """
 import array, json, time
+import math
 import numpy as np
 
 import rclpy
@@ -21,6 +22,7 @@ from tf2_msgs.msg import TFMessage
 
 from .airy import POINT_DTYPE
 from .airy_geometry import difop_packet
+from .keeper import ACCEPT_DEG
 
 FIELDS = [PointField(name='x', offset=0, datatype=PointField.FLOAT32, count=1),
           PointField(name='y', offset=4, datatype=PointField.FLOAT32, count=1),
@@ -115,11 +117,18 @@ class SimBridge(Node):
         if not self.paused:
             self.on_target(msg)
 
+    def screen_target(self, motor_deg):
+        """Translate a motor angle, including the legacy outer-zone targets."""
+        angle = self.target_sign * float(motor_deg)
+        if abs(angle) == 82.5:
+            return math.copysign(ACCEPT_DEG, angle)
+        return angle
+
     def on_target(self, msg):
         """MLP 목표각(모터각) 수신. 명령 시각은 '수신 벽시계'를 시뮬 시각으로 바꿔 쓴다(엔진이 프레임을 앞서 계산하므로)."""
         if self.paused:
             return
-        ang = self.target_sign * float(msg.data)
+        ang = self.screen_target(msg.data)
         t_cmd = self.sim_time_for(time.time())
         self.engine.command_keeper(ang, t_cmd=t_cmd)
         self.publish_event('target_angle', dict(motor_deg=float(msg.data), keeper_screen_deg=ang, t_cmd_sim=t_cmd))

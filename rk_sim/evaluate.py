@@ -1,10 +1,13 @@
 """슛 평가: 구역·화면각·차단 판정, 슛별 기록, 세션 집계, 합격 기준 판정.
 
 규약(실기 angle_layout): 키퍼 화면각 0 = 수직, + 는 몸통 끝이 +y(구역 1~6), − 는 −y(구역 7~12).
-구역 k 대표각 = 82.5 − 15(k−1). 구역은 피벗(골문 중앙, 바닥 위 pivot_height)에서 본 통과점의 수직 기준 각.
+구역은 피벗(골문 중앙, 바닥 위 pivot_height)에서 본 통과점의 수직 기준 각을 15°씩 나눈다.
+대표각은 구역 1·12에서 각각 +82°·−82°, 나머지는 구역 중앙각이다.
 """
 import math
 import time
+
+from .keeper import ACCEPT_DEG
 
 # 합격 기준: 키 → (한국어 라벨, 기본값, 정수 여부, ROS 전용 여부)
 CRITERIA = {
@@ -22,7 +25,10 @@ CRITERIA_DEFAULT_VALUE = {k: v[1] for k, v in CRITERIA.items()}
 INT_CRITERIA = {k for k, v in CRITERIA.items() if v[2]}
 DEFAULT_CRITERIA = {k: v[1] for k, v in CRITERIA.items() if not v[3]}
 
-ZONE_ANGLE = {k: 82.5 - 15 * (k - 1) for k in range(1, 13)}   # 구역 대표 화면각
+ZONE_ANGLE = {
+    1: ACCEPT_DEG, 2: 67.5, 3: 52.5, 4: 37.5, 5: 22.5, 6: 7.5,
+    7: -7.5, 8: -22.5, 9: -37.5, 10: -52.5, 11: -67.5, 12: -ACCEPT_DEG,
+}
 SHOT_COLS = ['id', 't_launch', 'y', 'h', 'speed', 'level', 'spin_type', 'spin', 'gt_angle', 'gt_zone', 't_cross', 'keeper_at_cross', 'blocked', 'contact', 'kicker_clip', 'kicker_foot', 'kicker_h', 'kicker_dec',
              'clearance', 'n_cmd', 'first_cmd_s', 'first_zone', 'zone_at_cross', 'zone_err', 'ball_pts', 'p1_ready',
              'record_points', 'manual', 'src']

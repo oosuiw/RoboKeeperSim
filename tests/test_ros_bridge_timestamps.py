@@ -83,8 +83,9 @@ def bridge_module(monkeypatch):
     airy = module('_bridge_fixture.airy', np=np)
     exec(compile(source, str(ROOT/'rk_sim/airy.py'), 'exec'), airy.__dict__)
     module('_bridge_fixture', __path__=[])
-    from rk_sim import airy_geometry
+    from rk_sim import airy_geometry, keeper
     monkeypatch.setitem(sys.modules, '_bridge_fixture.airy_geometry', airy_geometry)
+    monkeypatch.setitem(sys.modules, '_bridge_fixture.keeper', keeper)
     spec = importlib.util.spec_from_file_location('_bridge_fixture.ros_bridge', ROOT/'rk_sim/ros_bridge.py')
     mod = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, mod)
@@ -404,6 +405,16 @@ def test_pause_gates_subscription_override_and_direct_target(bridge_module, monk
     bridge.set_paused(False)
     bridge._receive_target(types.SimpleNamespace(data=20.))
     assert calls == [20.]
+
+
+@pytest.mark.parametrize('motor_deg, screen_deg', [(82.5, -82.), (-82.5, 82.), (82., -82.), (83., -83.)])
+def test_target_conversion_preserves_motor_sign_and_normalizes_legacy_zones(
+        bridge_module, monkeypatch, clock, motor_deg, screen_deg):
+    bridge = make_bridge(bridge_module, monkeypatch, clock)
+    calls = []
+    bridge.engine.command_keeper = lambda angle, t_cmd: calls.append(angle)
+    bridge._receive_target(types.SimpleNamespace(data=motor_deg))
+    assert calls == [screen_deg]
 
 
 def test_home_back_and_test_completion_share_pause_clock(bridge_module, monkeypatch, clock):
