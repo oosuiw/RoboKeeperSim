@@ -10,7 +10,7 @@
 import numpy as np
 
 from . import rgl
-from .airy_geometry import BLOCK_S, CHANNEL_US, load_calibration, ray_table, sdk_points
+from .airy_geometry import BLOCK_S, CHANNEL_US, load_calibration, ray_table, sdk_points, sdk_angles
 
 N_RINGS = 96
 # 실기 PointCloud2 레이아웃 (rslidar_sdk RSAIRY, point_step 27)
@@ -192,6 +192,7 @@ class AirySensor:
         self.backend = backend
         if backend == 'cpp':
             from .airy_core import AiryCore
+            self._angles = sdk_angles(self.p.azimuth_units, self.p.calibration)
             self.core = AiryCore(dirs, self.p.origins, self.valid, self.p.block_times(), chunk_blocks=self.chunk_blocks, range_m=range_m,
                                  beam_div_rad=float(self.beam_div), n_sub=self.n_sub, sensor_id=self.sensor_id,
                                  return_mode=return_mode, range_noise_sd=self.range_noise_sd, seed=seed,
@@ -289,7 +290,7 @@ class AirySensor:
         fr.timestamp[:] = t_start + self.block_times[:, None] + self.ring_offsets[None, :]
         if self.core is not None:
             dist, ent, inc, wgt = self.core.capture(T_ws, t_start, scene_update)
-            fr.xyz[:], distance, ok = sdk_points(dist, self.p.azimuth_units, self.p.calibration)
+            fr.xyz[:], distance, ok = sdk_points(dist, self.p.azimuth_units, self.p.calibration, angles=self._angles)
             fr.distance[:] = np.where(ok, distance, np.nan)
             fr.entity[:] = np.where(ok, ent, 0)
             fr.intensity[ok] = self.intensity_model(ent[ok], inc[ok], distance[ok], self.rng)

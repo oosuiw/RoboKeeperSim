@@ -105,6 +105,7 @@ class ShotSequencer:
 
     def __init__(self, engine, cond, rng, log=print, metrics=None, events=None, prediction_only=False):
         self.prediction_only = prediction_only
+        self.record_visuals = True
         self._home_sent = False
         self.e, self.c, self.rng, self.log = engine, cond, rng, log
         self.geo = Geometry(engine.scene.p)
@@ -355,7 +356,7 @@ class ShotSequencer:
 
     # ---- 프레임
     def on_frame(self, key, fr):
-        if self.rec is not None and not self.rec.done and self.e.ball is not None and self.e.ball.pos_at(fr.t_start)[0] > 3.0:
+        if self.record_visuals and self.rec is not None and not self.rec.done and self.e.ball is not None and self.e.ball.pos_at(fr.t_start)[0] > 3.0:
             self.rec.ball_pts.append(int((fr.entity[fr.hit] == 6).sum()))      # 검출 구간(x > 3 m)의 프레임만
 
     def tick(self):
@@ -371,7 +372,7 @@ class ShotSequencer:
             self.rec.contact = True
             self.rec.t_contact = float(b.t_hit) - self.rec.t_launch
             self.log(f'슛 #{self.rec.id} 몸통에 맞고 튕김 (출발 후 {self.rec.t_contact:.3f} s, 키퍼 {self.e.scene.keeper_angle:+.1f}°)')
-        if self.e.ball is not None and self.phase == 'flight':
+        if self.record_visuals and self.e.ball is not None and self.phase == 'flight':
             self.trail.append([float(v) for v in self.e.ball.pos_at(t)])
             if len(self.trail) > 200:
                 self.trail = self.trail[-200:]

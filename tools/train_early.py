@@ -16,7 +16,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rl.p2 import BATCH, Trainer, condition
 from tools.train_monitor import comparable, history, plateau, INTERVAL, VALIDATION_SHOTS, PATIENCE, MIN_SHOTS
-from tools.rollouts import Collectors, batch_size, candidates, capacity, resource_failure
+from tools.rollouts import Collectors, batch_size, candidates, capacity, gpu_fault, resource_failure
+from tools.training_gpu import training_gpu
 from rk_sim.runner import ShotSequencer, make_engine
 
 VALIDATION_SEED = 91001
@@ -148,13 +149,15 @@ def run(root, *, stop_at=None, shots=None, validation_shots=0, interval=INTERVAL
         workers=1, patience=PATIENCE, minimum=MIN_SHOTS, holdout=False, reuse_validation=False):
     """Resume an existing trainer for up to 'shots' additional completed shots."""
     stopping = False
+    stop_file = os.environ.get('RKSIM_STOP_FILE')
 
     def stop(*_):
         nonlocal stopping
         stopping = True
 
     def due():
-        return stopping or (stop_at is not None and time.time() >= stop_at)
+        return (stopping or (stop_at is not None and time.time() >= stop_at)
+                or bool(stop_file and os.path.isfile(stop_file)))
 
     trainer = Trainer(root)
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
@@ -174,7 +177,9 @@ def run(root, *, stop_at=None, shots=None, validation_shots=0, interval=INTERVAL
         stats = trainer.status()
         stats.pop('last', None)
         stats.update(convergence)
-        stats.update(state=state, workers=workers, worker_limit=limit, batch_size=batch_size(workers),
+        stats.update(state=state, workers=getattr(pool, 'parallelism', workers), logical_workers=workers,
+                     gpu_recoveries=getattr(pool, 'recoveries', 0), worker_limit=limit,
+                     batch_size=batch_size(workers),
                      benchmark=benchmark, reductions=reductions, loss=trainer.loss, pid=os.getpid(),
                      time=datetime.now().isoformat(timespec='seconds'), seed=trainer.seed)
         write_json(root/'progress.json', stats)
@@ -183,7 +188,8 @@ def run(root, *, stop_at=None, shots=None, validation_shots=0, interval=INTERVAL
 
     def tune():
         nonlocal workers, reductions
-        for trial in candidates(limit):
+        ceiling = max(1, min(limit, int(os.environ.get('RKSIM_AUTO_LIMIT', limit))))
+        for trial in candidates(ceiling):
             if due():
                 break
             workers = trial
@@ -192,7 +198,7 @@ def run(root, *, stop_at=None, shots=None, validation_shots=0, interval=INTERVAL
             try:
                 rate = probe.benchmark(trainer, due)
             except Exception as exc:
-                if trial == 1 or not resource_failure(exc):
+                if trial == 1 or not (resource_failure(exc) or gpu_fault(exc)):
                     raise
                 reductions += 1
                 print(f'측정 중 {trial}개 환경 실패, 더 작은 구성 사용 ({exc})', flush=True)
@@ -278,6 +284,7 @@ def run(root, *, stop_at=None, shots=None, validation_shots=0, interval=INTERVAL
                     engine = make_engine(c, seed=trainer.seed + trainer.count)
                     seq = ShotSequencer(engine, c, rng, log=lambda _: None, prediction_only=True)
                     seq.n_done = trainer.count
+                    seq.record_visuals = False
                     seq.start_series(shots)
                 key, frame = engine.step_to_next_frame()
                 seq.on_frame(key, frame)
@@ -324,7 +331,7 @@ if __name__ == '__main__':
     parser.add_argument('--until', type=datetime.fromisoformat, help='ISO 8601 stop time')
     parser.add_argument('--validation-shots', type=int, default=VALIDATION_SHOTS, help='Set to zero to disable validation')
     parser.add_argument('--interval', type=int, default=INTERVAL)
-    parser.add_argument('--workers', type=int, default=0, help='0 benchmarks GPU/CPU-safe candidates. N requests up to N without benchmarking')
+    parser.add_argument('--workers', type=int, help='0 benchmarks GPU/CPU-safe candidates. N requests up to N without benchmarking')
     parser.add_argument('--patience', type=int, default=PATIENCE)
     parser.add_argument('--reuse-validation', action='store_true',
                         help='Reuse a completed startup check with identical weights, seed and protocol')
@@ -332,12 +339,13 @@ if __name__ == '__main__':
                         help='Evaluate best.pt on 1000 independent shots after plateau')
     parser.add_argument('--min-shots', type=int, default=MIN_SHOTS)
     args = parser.parse_args()
-    if args.workers < 0 or args.patience < 2 or args.min_shots < 0:
+    if (args.workers or 0) < 0 or args.patience < 2 or args.min_shots < 0:
         parser.error('Invalid worker count or convergence settings')
     if args.interval <= 0 or args.validation_shots < 0 or (args.shots is not None and args.shots <= 0):
         parser.error('Invalid shot or validation count')
     root = Path(os.environ.get('RKSIM_RESULTS') or Path.home() / 'RoboKeeperSim_results') / 'continuous_v5'
-    run(root, stop_at=args.until.timestamp() if args.until else None, shots=args.shots,
-        validation_shots=args.validation_shots, interval=args.interval, workers=args.workers,
-        patience=args.patience, minimum=args.min_shots, holdout=args.holdout_on_convergence,
-        reuse_validation=args.reuse_validation)
+    with training_gpu(args.workers) as workers:
+        run(root, stop_at=args.until.timestamp() if args.until else None, shots=args.shots,
+            validation_shots=args.validation_shots, interval=args.interval, workers=workers,
+            patience=args.patience, minimum=args.min_shots, holdout=args.holdout_on_convergence,
+            reuse_validation=args.reuse_validation)

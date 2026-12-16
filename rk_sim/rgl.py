@@ -137,6 +137,7 @@ class Mesh:
 class Entity:
     def __init__(self, mesh, entity_id=None, laser_retro=None, ignored_by_sensor=None):
         self.h = _vp()
+        self._last_pose = None
         _check(_entity_create(C.byref(self.h), None, mesh.h))
         if entity_id is not None:
             _check(_entity_set_id(self.h, int(entity_id)))
@@ -147,11 +148,17 @@ class Entity:
 
     def set_transform(self, T):
         m = mat3x4(T)
-        _check(_entity_set_transform(self.h, _ptr(m)))
+        # Exact float32 identity, no tolerance. Re-sending a stationary pose
+        # dirties the acceleration structure even when nothing moved.
+        key = m.tobytes()
+        if key != self._last_pose:
+            _check(_entity_set_transform(self.h, _ptr(m)))
+            self._last_pose = key
 
     def set_mat(self, m):
         """이미 float32 3x4 (C 연속)인 변환을 그대로 전달."""
         _check(_entity_set_transform(self.h, m.ctypes.data))
+        self._last_pose = None
 
     def destroy(self):
         if self.h:

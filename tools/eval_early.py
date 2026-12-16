@@ -221,6 +221,7 @@ def evaluate_live(trainer, seed, shots=VALIDATION_SHOTS, stop=lambda: False, *, 
         seq = ShotSequencer(engine, c, np.random.default_rng(seed), log=lambda _: None,
                             prediction_only=True)
         protocol = prepare_validation(seq, seed, shots, protocol)
+        seq.record_visuals = False
         seq.start_series(shots)
         while len(rows) < shots:
             if stop():
