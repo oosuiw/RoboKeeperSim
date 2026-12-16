@@ -58,3 +58,18 @@ def test_compaction_preserves_outside_ball_counts_without_exposing_them():
     assert row['raw'] == 2 and row['ball'].tolist() == [1.]
     before, = prepare(_record(), [(t, key, transform, frame)], None)
     torch.testing.assert_close(before['points'], row['points'])
+
+
+def test_motion_labels_exclude_pre_kick_returns_and_stay_out_of_point_features():
+    from tools.warm_continuous import motion_episode
+    frames = [_scan(.99, [.94], [6]), _scan(1.02, [.98, 1.0001], [6,6]),
+              _scan(1.1, [1.09], [8]), _scan(1.4, [1.38], [6])]
+    rows = motion_episode(_record(), frames)
+    assert [r['target'] for r in rows] == [-1, 0, 0]
+    assert [r['moving_count'] for r in rows] == [0, 1, 0]
+    for _, _, _, f in frames:
+        f.entity[:] = 8
+    changed = motion_episode(_record(), frames)
+    assert all(r['target'] == -1 for r in changed)
+    for a,b in zip(rows,changed):
+        torch.testing.assert_close(a['points'], b['points'])

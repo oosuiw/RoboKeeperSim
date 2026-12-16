@@ -190,3 +190,115 @@ def test_default_unbounded_run_stops_at_validated_plateau(tmp_path, monkeypatch)
     train_early.run(tmp_path, interval=1, validation_shots=24)
     state = json.loads((tmp_path/'progress.json').read_text())
     assert state['state'] == 'converged' and state['stale'] == learner.count == 8
+
+
+def _planner(seed):
+    from rk_sim.runner import ShotSequencer, scene_params
+    from rl.p2 import condition
+    c = condition(seed)
+    engine = NS(scene=NS(p=scene_params(c)), scene_update=None, ball_params=None)
+    return ShotSequencer(engine, c, np.random.default_rng(seed), prediction_only=True)
+
+
+def test_balanced_uses_actual_crossing_and_stratifies_launch_edge(monkeypatch):
+    from collections import Counter
+    from rk_sim import ball
+    calls = []
+
+    def solve(start, target, *args, **kwargs):
+        # Simulate a first miss due to knuckle deflection before normal shots.
+        cross = target.copy()
+        if not calls:
+            cross[1] *= -1
+        calls.append(cross)
+        return dict(ok=True, vel=[-20., 1., 0.], t_cross=.4, cross=cross, aim=target)
+
+    def series(seed):
+        calls.clear()
+        seq = _planner(seed)
+        original = dict(seq.c['shot'])
+        assert eval_early.prepare_validation(seq, seed, 120) == 'balanced'
+        rows = []
+        for i in range(120):
+            seq.n_done = i
+            plan = seq.plan_shot()
+            z = seq.geo.zone_of(seq.geo.screen_angle(*plan['cross'][1:]))
+            rows.append((z, plan['pos'][1], plan['speed'], plan['h']))
+            seq.rng.random(4)  # simulate kicker selection
+        assert len(calls) == 121
+        assert seq.c['shot'] == original
+        assert Counter(r[0] for r in rows) == {z: 10 for z in range(1, 13)}
+        assert Counter(r[0] for r in rows if r[1] < -.065) == {z: 2 for z in range(1, 13)}
+        return rows
+
+    monkeypatch.setattr(ball, 'solve_shot', solve)
+    assert series(91001) == series(91001) != series(91002)
+
+
+def test_custom_and_heldout_protocol_do_not_balance_or_reuse_training_rng():
+    seq = _planner(91001)
+    original = seq.plan_shot
+    assert eval_early.prepare_validation(seq, 91001, 24) == 'random'
+    assert seq.plan_shot == original
+    with pytest.raises(ValueError, match='multiple'):
+        eval_early.prepare_validation(seq, 91001, 25, 'balanced')
+    seed = eval_early.HOLDOUT_SEED
+    assert eval_early.prepare_validation(seq, seed, 1000, 'heldout') == 'heldout'
+    assert seq.plan_shot == original
+    assert seq.rng.random() != np.random.default_rng(seed).random()
+
+
+def test_live_diagnostics_measure_actual_sparse_onset_and_status():
+    rows = []
+    for i, actions in enumerate(([0, 0, 5], [0, 5, 5], [5, 5, 5])):
+        rec = NS(id=i, gt_zone=5, t_launch=1., t_cross=1.4,
+                 plan=dict(pos=[8.5, -.08, .11], speed=18., spin_type='curve', cross=[0., .3, 1.2]))
+        trainer = NS(last_sequence=(actions, [.95, 1.05, 1.1], 1),
+                     recent=[dict(scans=[dict(kept=0), dict(kept=1, sensor='lidar1', acquired_ms=.23),
+                                         dict(kept=6, sensor='lidar2')])])
+        row = eval_early.live_row(trainer, rec)
+        assert row['onset_sensor'] == 'lidar1' and row['onset_points'] == 1
+        rows.append(row)
+    stats = eval_early.live_summary(rows, 42, 'random')
+    assert stats['sparse_shots'] == 3 and stats['sparse_late'] == 1
+    assert stats['onset_acquired_ms'] == stats['sparse_acquired_ms'] == .23
+    assert json.loads(json.dumps([stats, rows], allow_nan=False)) == [stats, rows]
+    assert stats['sparse_on_time'] == stats['sparse_correct'] == stats['stable_correct'] == 1
+    assert stats['zone_counts'][4] == 3
+    with pytest.raises(ValueError, match='unequal'):
+        eval_early.live_summary(rows, 42, 'balanced')
+    with pytest.raises(ValueError, match='one-point'):
+        eval_early.live_summary([dict(rows[0], truth=i % 12 + 1, onset_points=3) for i in range(120)],
+                                42, 'balanced')
+
+
+def test_heldout_is_read_only_and_only_publishes_complete_report(monkeypatch, tmp_path):
+    events = []
+    best = tmp_path / 'best.pt'
+    with pytest.raises(FileNotFoundError, match='best.pt'):
+        eval_early.evaluate_holdout(tmp_path)
+    best.write_bytes(b'best')
+    with pytest.raises(ValueError, match='separate JSON'):
+        eval_early.evaluate_holdout(tmp_path, out=tmp_path / 'best.json')
+    (tmp_path / 'validation.jsonl').write_text('unchanged')
+    (tmp_path / 'holdout.json').write_text('previous')
+
+    def trainer(root, **kwargs):
+        assert root == tmp_path
+        assert kwargs == dict(evaluate=True, write_log=False, checkpoint=best)
+        return NS(close=lambda: events.append('close'))
+
+    def run(model, seed, shots, stop, protocol):
+        assert seed == eval_early.HOLDOUT_SEED and shots == 1000 and protocol == 'heldout'
+        return None if stop() else dict(shots=[dict(learned=dict(first_correct=True))])
+
+    monkeypatch.setattr(eval_early, 'Trainer', trainer)
+    monkeypatch.setattr(eval_early, 'evaluate_live', run)
+    assert eval_early.evaluate_holdout(tmp_path, stop=lambda: True) is None
+    assert (tmp_path / 'holdout.json').read_text() == 'previous'
+    result = eval_early.evaluate_holdout(tmp_path)
+    assert result == json.loads((tmp_path / 'holdout.json').read_text())
+    assert result['checkpoint'] == 'best.pt' and len(result['checkpoint_sha256']) == 64
+    assert json.loads((tmp_path / 'holdout_progress.json').read_text())['shots'] == 1000
+    assert (tmp_path / 'validation.jsonl').read_text() == 'unchanged'
+    assert best.read_bytes() == b'best' and events == ['close', 'close']

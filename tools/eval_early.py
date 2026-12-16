@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Evaluate movement onset and continuous zone commands from causal ROI point streams."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rl.p2 import Trainer, predict_command, score_commands
 from rl.p2_input import observe
+from tools.train_monitor import VALIDATION_SHOTS
 
 
 def _shot(net, rec, frames):
@@ -100,8 +102,111 @@ def evaluate(net, records):
     return dict(summary={'learned': _summary([r['learned'] for r in rows])}, shots=rows)
 
 
+# Disjoint streams even if an actor were given the same numeric seed. The
+# held-out result is never appended to validation.jsonl or used to pick weights.
+HOLDOUT_SHOTS = 1000
+HOLDOUT_SEED = 2_100_092_001
+
+
+def prepare_validation(seq, seed, shots, protocol=None):
+    """Install a lazy shot planner on this evaluation sequencer only."""
+    import copy
+    import numpy as np
+
+    if shots < 1:
+        raise ValueError('Positive shot count required')
+    protocol = protocol or ('balanced' if shots == VALIDATION_SHOTS else 'random')
+    if protocol not in ('balanced', 'random', 'heldout'):
+        raise ValueError('Unknown evaluation protocol')
+    if protocol == 'heldout':
+        seq.rng = np.random.default_rng([seed, 0x484F4C44])
+    if protocol != 'balanced':
+        return protocol
+    if shots % 12:
+        raise ValueError('Balanced validation requires a multiple of 12 shots')
+
+    # Apply the exact same ball solver as training. Constrain the aim before
+    # solving and verify the actual crossing afterwards (especially knuckles).
+    # Keep the original sequencer RNG for the kicker, decoupled from retries.
+    rng = np.random.default_rng([seed, 0x56414C])
+    planner = copy.copy(seq)
+    s = dict(seq.c['shot'])
+    planner.c = dict(seq.c, shot=s)
+    limits = [(s['y_min'], s['y_max']), (s['h_min'], s['h_max'])]
+    geo = seq.geo
+    per_zone = shots // 12
+    slots = [(z, i < per_zone // 5) for z in range(1, 13) for i in range(per_zone)]
+    rng.shuffle(slots)
+
+    def plan():
+        zone, sparse = slots[seq.n_done]
+        for _ in range(32):
+            # In the standard ±10 cm launch range, the negative edge crosses
+            # a LiDAR 1 firing just after kick. Stratify the starting offset,
+            # then measure actual one-point coverage independently of policy.
+            for _ in range(128):
+                planner.rng = np.random.default_rng(rng.integers(2**63))
+                state = planner.rng.bit_generator.state
+                _, y0 = planner.rng.uniform(-1., 1., 2)
+                if (y0 < -.65) == sparse:
+                    break
+            else:
+                raise RuntimeError('Could not sample a launch position')
+            planner.rng.bit_generator.state = state
+            for _ in range(512):
+                y, h = (rng.uniform(*r) for r in limits)
+                if geo.zone_of(geo.screen_angle(y, geo.floor_z + h)) == zone:
+                    break
+            else:
+                raise RuntimeError(f'Unreachable validation zone {zone}')
+            s.update(y_min=y, y_max=y, h_min=h, h_max=h)
+            candidate = planner.plan_shot()
+            if candidate and geo.zone_of(geo.screen_angle(*candidate['cross'][1:])) == zone:
+                return candidate
+        raise RuntimeError(f'Could not solve validation shot for zone {zone}')
+
+    seq.plan_shot = plan
+    return protocol
+
+
+def live_row(trainer, rec):
+    """Read GT metadata only after the final command and the shot score."""
+    row = _result(rec, *trainer.last_sequence)
+    scans = trainer.recent[-1]['scans']
+    count = row['learned']['scan_count']
+    first = scans[-count] if count else {}
+    row.update(onset_points=first.get('kept', 0), onset_sensor=first.get('sensor'),
+               onset_acquired_ms=first.get('acquired_ms'),
+               launch_y=rec.plan['pos'][1], speed=rec.plan['speed'],
+               spin_type=rec.plan['spin_type'], cross=rec.plan['cross'])
+    return row
+
+
+def live_summary(rows, seed, protocol):
+    stats = _summary([r['learned'] for r in rows])
+    counts = [sum(r['truth'] == z for r in rows) for z in range(1, 13)]
+    sparse = [r['learned'] for r in rows if r['onset_points'] == 1]
+    if protocol == 'balanced':
+        if any(n * 12 != len(rows) for n in counts):
+            raise ValueError('Validation set has unequal GT zone counts')
+        if len(rows) >= VALIDATION_SHOTS and not sparse:
+            raise ValueError('Validation set contains no one-point onsets')
+    acquired = [r['onset_acquired_ms'] for r in rows if r.get('onset_acquired_ms') is not None]
+    sparse_times = [r['onset_acquired_ms'] for r in rows
+                    if r['onset_points'] == 1 and r.get('onset_acquired_ms') is not None]
+    stats.update(seed=seed, protocol=protocol, zone_counts=counts,
+                 onset_acquired_ms=median(acquired) if acquired else None,
+                 sparse_acquired_ms=median(sparse_times) if sparse_times else None,
+                 sparse_shots=len(sparse), sparse_correct=sum(r['first_correct'] for r in sparse),
+                 sparse_on_time=sum(r['outcome'] in ('correct', 'wrong') for r in sparse),
+                 sparse_late=sum(r['outcome'] == 'late' for r in sparse),
+                 stable_correct=sum(r['learned']['first_correct'] and r['learned']['changes'] == 0
+                                    for r in rows))
+    return stats
+
+
 @torch.inference_mode()
-def evaluate_live(trainer, seed, shots, stop=lambda: False):
+def evaluate_live(trainer, seed, shots=VALIDATION_SHOTS, stop=lambda: False, *, protocol=None):
     """Regenerate each LiDAR sweep after applying prior commands from this policy."""
     import numpy as np
     from rl.p2 import condition
@@ -115,6 +220,7 @@ def evaluate_live(trainer, seed, shots, stop=lambda: False):
     try:
         seq = ShotSequencer(engine, c, np.random.default_rng(seed), log=lambda _: None,
                             prediction_only=True)
+        protocol = prepare_validation(seq, seed, shots, protocol)
         seq.start_series(shots)
         while len(rows) < shots:
             if stop():
@@ -123,40 +229,77 @@ def evaluate_live(trainer, seed, shots, stop=lambda: False):
             seq.on_frame(key, frame)
             trainer.frame(seq, key, frame)
             if trainer.count > len(rows):
-                row = _result(seq.rec, *trainer.last_sequence)
+                row = live_row(trainer, seq.rec)
                 row['keeper_deg'] = round(engine.ground_truth(seq.rec.t_cross)['keeper_angle_deg'], 3)
                 rows.append(row)
-                if getattr(trainer, 'validation_progress', False):
-                    tmp = trainer.root/'validation_progress.tmp'
-                    tmp.write_text(json.dumps(dict(done=len(rows), shots=shots)))
-                    tmp.replace(trainer.root/'validation_progress.json')
+                if protocol == 'heldout' or getattr(trainer, 'validation_progress', False):
+                    name = 'holdout_progress.json' if protocol == 'heldout' else 'validation_progress.json'
+                    _write_report(trainer.root / name, dict(done=len(rows), shots=shots))
             seq.tick()
     finally:
         engine.destroy()
-    return dict(summary={'learned': _summary([r['learned'] for r in rows])}, shots=rows,
-                simulated_motor=True)
+    return dict(summary={'learned': live_summary(rows, seed, protocol)}, shots=rows,
+                simulated_motor=True, seed=seed, trained_shots=trainer.total)
+
+
+def _write_report(path, report):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_text(json.dumps(report, indent=2, allow_nan=False) + '\n')
+    tmp.replace(path)
+
+
+def evaluate_holdout(root, *, stop=lambda: False, out=None):
+    """Evaluate the already selected best checkpoint on an untouched random stream."""
+    root = Path(root)
+    checkpoint = root / 'best.pt'
+    if not checkpoint.is_file():
+        raise FileNotFoundError(f'검증으로 선정한 모델이 없습니다. {checkpoint}')
+    out = Path(out) if out else root / 'holdout.json'
+    if out.suffix != '.json' or (out.resolve().parent == root.resolve() and out.name in {
+            'initial.json', 'best.json', 'validation.json', 'validation_shots.json', 'best_shots.json',
+            'progress.json', 'validation_progress.json', 'holdout_progress.json'}):
+        raise ValueError('Use a separate JSON report for held-out evaluation')
+    digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+    trainer = Trainer(root, evaluate=True, write_log=False, checkpoint=checkpoint)
+    try:
+        if hashlib.sha256(checkpoint.read_bytes()).hexdigest() != digest:
+            raise RuntimeError('Best model changed while loading, retry evaluation')
+        _write_report(root / 'holdout_progress.json', dict(done=0, shots=HOLDOUT_SHOTS))
+        result = evaluate_live(trainer, HOLDOUT_SEED, HOLDOUT_SHOTS, stop, protocol='heldout')
+    finally:
+        trainer.close()
+    if result is not None:
+        result.update(checkpoint=checkpoint.name, checkpoint_sha256=digest)
+        _write_report(out, result)
+    return result
 
 
 def main():
-
     root = Path(os.environ.get('RKSIM_RESULTS') or Path.home() / 'RoboKeeperSim_results')
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--model-dir', type=Path, default=root / 'continuous')
-    parser.add_argument('--seed', type=int, default=92001)
-    parser.add_argument('--shots', type=int, default=24)
+    parser.add_argument('--model-dir', type=Path, default=root / 'continuous_v5')
+    parser.add_argument('--seed', type=int)
+    parser.add_argument('--shots', type=int)
+    parser.add_argument('--heldout', action='store_true', help='Evaluate best.pt on 1000 independent random shots')
     parser.add_argument('--out', type=Path, help='Save summary and per-shot commands as JSON')
     args = parser.parse_args()
-    if args.shots <= 0:
-        parser.error('--shots must be positive')
-    trainer = Trainer(args.model_dir, evaluate=True, write_log=False)
-    try:
-        result = evaluate_live(trainer, args.seed, args.shots)
-        result.update(seed=args.seed, trained_shots=trainer.total)
-    finally:
-        trainer.close()
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps(result, indent=2, allow_nan=False) + '\n')
+    if args.heldout:
+        if args.shots is not None or args.seed is not None:
+            parser.error('--heldout uses a separate fixed seed and 1000 random shots')
+        result = evaluate_holdout(args.model_dir, out=args.out)
+    else:
+        shots = VALIDATION_SHOTS if args.shots is None else args.shots
+        if shots <= 0:
+            parser.error('--shots must be positive')
+        trainer = Trainer(args.model_dir, evaluate=True, write_log=False)
+        try:
+            result = evaluate_live(trainer, 91001 if args.seed is None else args.seed, shots)
+        finally:
+            trainer.close()
+        if args.out:
+            _write_report(args.out, result)
     print(json.dumps(result['summary'], indent=2, allow_nan=False))
 
 

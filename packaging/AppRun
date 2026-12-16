@@ -1,12 +1,13 @@
 #!/bin/sh
 # RoboKeeperSim AppImage 진입점
 #   RoboKeeperSim.AppImage [옵션]                 앱 (Godot 4 GUI). 옵션은 tools/app.py 와 같다: --mode dev|test|regress --scenario x.yaml --no-ros
+#   RoboKeeperSim.AppImage --train-continuous | --eval-continuous   연속 지령 학습 또는 고정 모델 평가
 #   RoboKeeperSim.AppImage regress [YAML|폴더] [--ros --stack] [--out DIR]   회귀 일괄 (기본: 동봉 scenarios/)
 #   RKSIM_NO_ROS=1 이면 ROS2 연동을 끈다. 결과는 ~/RoboKeeperSim_results, 설정은 ~/.config/robokeepersim
 HERE="$(dirname "$(readlink -f "$0")")"
 ROOT="$HERE/usr/share/robokeepersim"
 PY="$HERE/usr/python/bin/python3"
-export PYTHONNOUSERSITE=1
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
 unset PYTHONHOME
 from_bashrc() {
   [ -f "$HOME/.bashrc" ] || return
@@ -14,9 +15,13 @@ from_bashrc() {
 }
 if [ -z "$ROS_DOMAIN_ID" ]; then v=$(from_bashrc ROS_DOMAIN_ID); [ -n "$v" ] && export ROS_DOMAIN_ID="$v"; fi
 if [ -z "$RMW_IMPLEMENTATION" ]; then v=$(from_bashrc RMW_IMPLEMENTATION); [ -n "$v" ] && export RMW_IMPLEMENTATION="$v"; fi
-if [ -z "$RKSIM_NO_ROS" ] && [ -f /opt/ros/humble/setup.sh ]; then
-  . /opt/ros/humble/setup.sh >/dev/null 2>&1 || true          # ROS2 Humble(Python 3.10)이 있으면 rclpy 사용
-fi
+case "$1" in
+  --monitor|--headless-train|--headless-eval|--train-continuous|--eval-continuous|--train-early|--eval-early|--train-p2|--eval-p2) unset PYTHONPATH ;;
+  *)
+    if [ -z "$RKSIM_NO_ROS" ] && [ -f /opt/ros/humble/setup.sh ]; then
+      . /opt/ros/humble/setup.sh >/dev/null 2>&1 || true
+    fi ;;
+esac
 export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
 export RKSIM_RESULTS="${RKSIM_RESULTS:-$HOME/RoboKeeperSim_results}"
 mkdir -p "$RKSIM_RESULTS"
@@ -24,6 +29,9 @@ cd "$ROOT"
 NOROS=""
 [ -n "$RKSIM_NO_ROS" ] && NOROS="--no-ros"
 case "$1" in
+  --monitor) shift; exec "$PY" -u "$ROOT/tools/train_monitor.py" "$@" ;;
+  --headless-train) shift; exec "$PY" -u "$ROOT/tools/train_early.py" "$@" ;;
+  --headless-eval) shift; exec "$PY" -u "$ROOT/tools/eval_early.py" "$@" ;;
   regress) shift; exec "$PY" "$ROOT/tools/run_regress.py" "$@" ;;
   *)       exec "$PY" "$ROOT/tools/app.py" $NOROS "$@" ;;
 esac

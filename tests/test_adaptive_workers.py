@@ -88,3 +88,45 @@ def test_oom_at_one_and_other_errors_are_not_masked(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match='checkpoint'):
         simulated_run(monkeypatch, tmp_path, {1: 1., 2: 2.}, [RuntimeError('checkpoint mismatch')])
     assert json.loads((tmp_path/'progress.json').read_text())['state'] == 'error'
+
+
+def test_plateau_closes_workers_before_independent_test(monkeypatch, tmp_path):
+    from tools import eval_early
+    learner = NS(count=0, total=4096, seed=54, loss=None, close=lambda: None, save=lambda: None)
+    learner.status = lambda: dict(shots=learner.total, updates=512, count=0, n=0,
+                                  accuracy='—', scan_accuracy='—', early=0, late=0, missing=0, changes=0)
+    events = []
+    rows = [dict(simulated_motor=True, trained_shots=512*i, shots=120, correct=60,
+                 mean_reward=12., protocol='balanced', seed=91001, reward_version=5) for i in range(9)]
+    file = tmp_path/'validation.jsonl'
+    file.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+    before = file.read_bytes()
+    monkeypatch.setattr(train_early, 'Trainer', lambda _: learner)
+    monkeypatch.setattr(train_early, 'validate', lambda *a: None)
+    monkeypatch.setattr(train_early, 'capacity', lambda: 2)
+    monkeypatch.setattr(train_early, 'Collectors', lambda n: NS(close=lambda: events.append('closed')))
+
+    def heldout(root, *, stop):
+        assert not stop() and root == tmp_path and events == ['closed']
+        assert json.loads((root/'progress.json').read_text())['state'] == 'holdout'
+        events.append('holdout')
+
+    monkeypatch.setattr(eval_early, 'evaluate_holdout', heldout)
+    train_early.run(tmp_path, workers=2, validation_shots=120, holdout=True)
+    assert events == ['closed', 'holdout'] and file.read_bytes() == before
+    assert json.loads((tmp_path/'progress.json').read_text())['state'] == 'converged'
+
+
+def test_startup_validation_reuse_checks_checkpoint_and_complete_report(tmp_path):
+    t = NS(total=0, path=tmp_path/'latest.pt', initial_path=tmp_path/'warm.pt', root=tmp_path)
+    t.initial_path.write_bytes(b'warm')
+    assert not train_early.already_validated(t, 120)
+    stats = dict(seed=91001, shots=120, protocol='balanced', correct=5, accuracy=5/120, mean_reward=0)
+    train_early.store_validation(t, stats, [{'truth':i%12+1} for i in range(120)])
+    assert train_early.already_validated(t, 120)
+    assert not train_early.already_validated(t, 24)
+    t.path.write_bytes(b'new')
+    assert not train_early.already_validated(t, 120)
+    t.path.unlink()
+    (tmp_path/'validation_shots.json').write_text('{"shots":[]}')
+    assert not train_early.already_validated(t, 120)

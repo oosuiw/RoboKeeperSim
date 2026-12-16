@@ -20,7 +20,7 @@ from .godot_link import GODOT_DIR, ROOT, export_scene, godot_bin, pack, to_g, xf
 from .runner import DEFAULT_COND, ShotSequencer, make_engine, merge_cond
 from .session import PRESETS, RESULTS, USER_DIR, RegressRun, TestSession, default_test, save_regression, scenario_dirs
 
-__version__ = '0.4.3'
+__version__ = '0.4.5'
 FONT_DIR = os.path.join(GODOT_DIR, 'fonts')
 LIVE_GROUPS, LIVE_KEYS = US.LIVE_GROUPS, US.LIVE_KEYS
 
@@ -310,7 +310,7 @@ class Backend:
         root = os.environ.get('RKSIM_RESULTS') or os.path.expanduser('~/RoboKeeperSim_results')
         try:
             from rl.p2 import Trainer, condition
-            trainer = Trainer(os.path.join(root, 'continuous'), evaluate)
+            trainer = Trainer(os.path.join(root, 'continuous_v5'), evaluate)
         except Exception as exc:
             self.log(f'연속 지령 시작 실패 · {exc}')
             self.toast(f'연속 지령 시작 실패 · {exc}', 'error')
@@ -337,7 +337,7 @@ class Backend:
         from rl.p2 import Trainer, condition
         from tools.train_early import VALIDATION_SEED, store_validation
         from tools.train_monitor import INTERVAL, VALIDATION_SHOTS, history, plateau
-        from tools.eval_early import _result, _summary
+        from tools.eval_early import live_row, live_summary
 
         learner = self._learner
         if self.p2 is learner:
@@ -349,11 +349,11 @@ class Backend:
             self.cond = condition(VALIDATION_SEED)
             self.log(f'가상 모터 고정 검증 시작 · {VALIDATION_SHOTS}슛')
         else:
-            self._checks.append(_result(self.seq.rec, *self.p2.last_sequence)['learned'])
+            self._checks.append(live_row(self.p2, self.seq.rec))
             if len(self._checks) < VALIDATION_SHOTS:
                 return
-            stats = _summary(self._checks)
-            store_validation(learner, stats)
+            stats = live_summary(self._checks, VALIDATION_SEED, self._validation_protocol)
+            store_validation(learner, stats, self._checks)
             result = plateau(history(learner.root/'validation.jsonl'))
             self.log(f"검증 첫 정답 {stats['accuracy']:.1%} · 보상 {stats['mean_reward']:+.2f} · 개선 정체 {result['stale']}/{result['patience']}회")
             if result['converged']:
@@ -465,7 +465,13 @@ class Backend:
         else:
             self.session = None
             if self.cond['shot']['auto']:
-                self.seq.start_series(None)
+                if self.p2 is not None and self._learner is not None and self.p2.evaluate:
+                    from tools.eval_early import prepare_validation
+                    from tools.train_monitor import VALIDATION_SHOTS
+                    self._validation_protocol = prepare_validation(self.seq, seed, VALIDATION_SHOTS)
+                    self.seq.start_series(VALIDATION_SHOTS)
+                else:
+                    self.seq.start_series(None)
         self.dirty['mode'] = self.dirty['values'] = True
         self.log(f'장면·센서 준비 (시드 {seed}, 키퍼 {self.seq.effective_source()}, ROS {"켬" if self.link else "끔"})')
 

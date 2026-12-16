@@ -2,6 +2,7 @@
 """Headless continuous-command PPO with fixed validation shots and atomic snapshots."""
 import argparse
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,11 +15,16 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rl.p2 import BATCH, Trainer, condition
-from tools.train_monitor import history, plateau, INTERVAL, VALIDATION_SHOTS, PATIENCE, MIN_SHOTS
+from tools.train_monitor import comparable, history, plateau, INTERVAL, VALIDATION_SHOTS, PATIENCE, MIN_SHOTS
 from tools.rollouts import Collectors, batch_size, candidates, capacity, resource_failure
 from rk_sim.runner import ShotSequencer, make_engine
 
 VALIDATION_SEED = 91001
+REWARD_VERSION = 5
+
+
+def checkpoint_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def write_json(path, data):
@@ -57,6 +63,17 @@ def summary(root, stats, stop_at):
                          f" | {d['changes_per_shot']:.2f} | {fmt(d['first_error'], '.2f')}"
                          f" | {fmt(d['command_ms'], '.1f')} | {fmt(d['latency_ms'], '.1f')}"
                          f" | {d['early']} / {d['late']} / {d['missing']} |")
+    if (root/'validation.json').exists():
+        v = json.loads((root/'validation.json').read_text())
+        if 'sparse_shots' in v:
+            lines.extend(['', f"최근 검증 정시 발행 {v['on_time']}/{v['shots']} · 처음부터 끝까지 정답 유지 {v['stable_correct']}/{v['shots']}",
+                          f"한 점 관측 {v['sparse_shots']}슛 중 정시 {v['sparse_on_time']} · 첫 정답 {v['sparse_correct']} · 지연 {v['sparse_late']}"])
+    if stats['state'] == 'converged' and (root/'holdout.json').exists():
+        h = json.loads((root/'holdout.json').read_text())
+        if h.get('checkpoint_sha256') == checkpoint_hash(root/'best.pt'):
+            v = h['summary']['learned']
+            lines.extend(['', '## 독립 무작위 평가',
+                          f"최고 모델 첫 정답 {v['correct']}/{v['shots']} ({v['accuracy']:.1%}) · 스캔 정답 {fmt(v['scan_accuracy'], '.1%')} · 정시 {v['on_time']}/{v['shots']}"])
     lines.extend(['', '첫 움직임은 ROI 안에 킥 이후 공 점이 들어온 첫 스캔입니다. 이때 처음 발행한 구역이 맞아야 첫 정답입니다.',
                   '스캔 정답률과 발행률은 첫 움직임부터 골라인 통과 전까지의 모든 스캔을 기준으로 합니다.',
                   '첫 명령 시간은 중앙값입니다. 첫 움직임보다 먼저 명령하면 음수입니다. 미발행은 시간과 구역 오차 평균에서 제외합니다.',
@@ -79,33 +96,56 @@ def validate(trainer, shots, stop=lambda: False, pool=None):
         finally:
             evaluator.close()
     if result is not None:
-        store_validation(trainer, result['summary']['learned'])
+        store_validation(trainer, result['summary']['learned'], result.get('shots'))
 
 
-def store_validation(trainer, stats):
+def store_validation(trainer, stats, rows=None):
     stats['simulated_motor'] = True
-    stats.update(trained_shots=trainer.total, time=datetime.now().isoformat(timespec='seconds'))
+    stats.update(reward_version=REWARD_VERSION, trained_shots=trainer.total, time=datetime.now().isoformat(timespec='seconds'))
     root = trainer.root
+    src = trainer.path if trainer.path.exists() else trainer.initial_path
+    stats['checkpoint_sha256'] = checkpoint_hash(src)
     with (root/'validation.jsonl').open('a') as f:
         f.write(json.dumps(stats, allow_nan=False) + '\n')
-    def comparable(row):
-        return row and row.get('simulated_motor') and row['shots'] == stats['shots']
-    if not (root/'initial.json').exists() or not comparable(json.loads((root/'initial.json').read_text())):
+    if not (root/'initial.json').exists() or not comparable(json.loads((root/'initial.json').read_text()), stats):
         write_json(root/'initial.json', stats)
     best = root/'best.json'
     previous = json.loads(best.read_text()) if best.exists() else None
-    if not comparable(previous) or not (root/'best.pt').exists() or (
+    if not comparable(previous, stats) or not (root/'best.pt').exists() or (
             (stats['accuracy'], stats['mean_reward']) > (previous['accuracy'], previous['mean_reward'])):
-        src = trainer.path if trainer.path.exists() else trainer.initial_path
         shutil.copyfile(src, root/'best.tmp')
         os.replace(root/'best.tmp', root/'best.pt')
         write_json(best, stats)
+        if rows is not None:
+            write_json(root/'best_shots.json', dict(summary=stats, shots=rows))
+    if rows is not None:
+        write_json(root/'validation_shots.json', dict(summary=stats, shots=rows))
     write_json(root/'validation.json', stats)
     print('평가', stats, flush=True)
 
 
+def already_validated(trainer, shots):
+    """Reuse only a complete result for these exact weights and this protocol."""
+    root = trainer.root
+    if not all((root/name).is_file() for name in ('validation.json', 'validation.jsonl',
+                                                 'validation_shots.json', 'best.json', 'best.pt')):
+        return False
+    last = json.loads((root/'validation.json').read_text())
+    expected = dict(simulated_motor=True, seed=VALIDATION_SEED, shots=shots,
+                    reward_version=REWARD_VERSION,
+                    protocol='balanced' if shots == VALIDATION_SHOTS else 'random')
+    if not comparable(last, expected) or last.get('trained_shots') != trainer.total:
+        return False
+    src = trainer.path if trainer.path.exists() else trainer.initial_path
+    if last.get('checkpoint_sha256') != checkpoint_hash(src):
+        return False
+    report = json.loads((root/'validation_shots.json').read_text())
+    return (last == report.get('summary') and len(report.get('shots', [])) == shots
+            and history(root/'validation.jsonl', 1) == [last])
+
+
 def run(root, *, stop_at=None, shots=None, validation_shots=0, interval=INTERVAL,
-        workers=1, patience=PATIENCE, minimum=MIN_SHOTS):
+        workers=1, patience=PATIENCE, minimum=MIN_SHOTS, holdout=False, reuse_validation=False):
     """Resume an existing trainer for up to 'shots' additional completed shots."""
     stopping = False
 
@@ -208,7 +248,12 @@ def run(root, *, stop_at=None, shots=None, validation_shots=0, interval=INTERVAL
             pool = Collectors(workers)
         report('starting')
         if validation_shots and not due():
-            check()
+            if reuse_validation and already_validated(trainer, validation_shots):
+                checked = trainer.total
+                convergence = plateau(history(root/'validation.jsonl'), patience, minimum)
+                print(f'시작 모델의 동일한 {validation_shots}슛 검증을 확인했습니다.', flush=True)
+            else:
+                check()
         c = condition(trainer.seed)
         rng = np.random.default_rng(trainer.seed)
         while not due() and (shots is None or trainer.count < shots) and not convergence.get('converged'):
@@ -249,7 +294,15 @@ def run(root, *, stop_at=None, shots=None, validation_shots=0, interval=INTERVAL
         trainer.save()
         if validation_shots and checked != trainer.total and not due():
             check()
-        report('converged' if convergence.get('converged') else 'stopped')
+        if holdout and convergence.get('converged') and not due():
+            from tools.eval_early import evaluate_holdout
+            # Free all worker CUDA contexts before creating the independent test scene.
+            if pool is not None:
+                pool.close()
+                pool = None
+            report('holdout')
+            evaluate_holdout(root, stop=due)
+        report('converged' if convergence.get('converged') and not due() else 'stopped')
     except Exception:
         report('error')
         raise
@@ -273,13 +326,18 @@ if __name__ == '__main__':
     parser.add_argument('--interval', type=int, default=INTERVAL)
     parser.add_argument('--workers', type=int, default=0, help='0 benchmarks GPU/CPU-safe candidates. N requests up to N without benchmarking')
     parser.add_argument('--patience', type=int, default=PATIENCE)
+    parser.add_argument('--reuse-validation', action='store_true',
+                        help='Reuse a completed startup check with identical weights, seed and protocol')
+    parser.add_argument('--holdout-on-convergence', action='store_true',
+                        help='Evaluate best.pt on 1000 independent shots after plateau')
     parser.add_argument('--min-shots', type=int, default=MIN_SHOTS)
     args = parser.parse_args()
     if args.workers < 0 or args.patience < 2 or args.min_shots < 0:
         parser.error('Invalid worker count or convergence settings')
     if args.interval <= 0 or args.validation_shots < 0 or (args.shots is not None and args.shots <= 0):
         parser.error('Invalid shot or validation count')
-    root = Path(os.environ.get('RKSIM_RESULTS') or Path.home() / 'RoboKeeperSim_results') / 'continuous'
+    root = Path(os.environ.get('RKSIM_RESULTS') or Path.home() / 'RoboKeeperSim_results') / 'continuous_v5'
     run(root, stop_at=args.until.timestamp() if args.until else None, shots=args.shots,
         validation_shots=args.validation_shots, interval=args.interval, workers=args.workers,
-        patience=args.patience, minimum=args.min_shots)
+        patience=args.patience, minimum=args.min_shots, holdout=args.holdout_on_convergence,
+        reuse_validation=args.reuse_validation)

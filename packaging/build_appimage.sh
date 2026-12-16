@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # RoboKeeperSim AppImage 빌드 (BeaconSim packaging/build_appimage.sh 와 같은 방식).  사용: packaging/build_appimage.sh [버전]
-#  - 파이썬 3.10 독립 런타임(python-build-standalone) + numpy/scipy/PyYAML + 코드·리소스 + RGL core + Godot 4 + C++ 핫패스(lib/)
+#  - 파이썬 3.10 독립 런타임(python-build-standalone) + numpy/scipy/PyYAML/PyTorch CPU + 코드·리소스 + RGL core + Godot 4 + C++ 핫패스(lib/)
 #  - 실행 PC 에 ROS2 Humble 이 있으면 AppRun 이 setup.sh 를 읽어 rclpy 사용 (없으면 --no-ros 와 같게 동작)
 #  - NVIDIA GPU + Vulkan 필요 (RGL 은 CUDA/OptiX 를 드라이버에서 씀)
 set -euo pipefail
@@ -12,7 +12,7 @@ PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/2
 RGL_URL="https://github.com/RobotecAI/RobotecGPULidar/releases/download/v0.21.0/RGL-core-linux-x64.zip"
 TOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
 GV=4.7.2
-B=build/appimage
+B="$(realpath -m "${RKSIM_BUILD_DIR:-build/appimage}")"
 APPDIR=$B/RoboKeeperSim.AppDir
 DL=$B/downloads
 BDL=../../BeaconSim/build/appimage/downloads          # 같은 PC 에 BeaconSim 빌드가 있으면 내려받은 파일 재사용
@@ -24,9 +24,12 @@ fetch "$TOOL_URL" "$DL/appimagetool"; chmod +x "$DL/appimagetool"
 
 echo "== 파이썬 런타임"
 tar -xzf "$DL/python.tar.gz" -C "$APPDIR/usr"          # → usr/python
-PY="$(pwd)/$APPDIR/usr/python/bin/python3"
+PY="$APPDIR/usr/python/bin/python3"
 "$PY" -m pip install -q --no-cache-dir -U pip
-"$PY" -m pip install -q --no-cache-dir --ignore-installed -r requirements.txt
+"$PY" -m pip install -q --no-cache-dir -r requirements.txt
+# Only the policy uses CPU PyTorch. RGL keeps using the host NVIDIA driver.
+"$PY" -m pip install -q --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu 'torch==2.5.1+cpu'
+"$PY" -m pip check
 "$PY" -c "import numpy, scipy, yaml; print('패키지 확인 OK', numpy.__version__, scipy.__version__)"
 find "$APPDIR/usr/python" -name '__pycache__' -type d -prune -exec rm -rf {} +
 rm -rf "$APPDIR/usr/python/lib/python3.10/idlelib" "$APPDIR/usr/python/lib/python3.10/tkinter" "$APPDIR/usr/python/lib/python3.10/ensurepip"
@@ -34,13 +37,19 @@ rm -rf "$APPDIR/usr/python/lib/python3.10/idlelib" "$APPDIR/usr/python/lib/pytho
 echo "== 앱 리소스"
 R="$APPDIR/usr/share/robokeepersim"
 mkdir -p "$R/third_party/rgl" "$R/third_party/godot" "$R/LICENSES" "$R/lib"
-cp -r rk_sim config assets scenarios tools godot launch docs README.md "$R/" 2>/dev/null || cp -r rk_sim config assets scenarios tools godot launch docs "$R/"
+cp -r rk_sim config assets scenarios tools godot launch docs README.md "$R/"
+mkdir -p "$R/rl"
+cp rl/{__init__,common,p2,p2_input,scan_data}.py "$R/rl/"
+# Only the distilled student ships. Offline training tools and WS files stay outside.
+rm -f "$R/tools/"{pretrain_p2,warm_continuous}.py
+cp "${RKSIM_WARM:-$HOME/RoboKeeperSim_results/continuous_v5/warm.pt}" "$R/config/continuous_warm.pt"
+chmod -R a+rX "$APPDIR/usr/python" "$R/config/continuous_warm.pt"
 rm -rf "$R/godot/.godot"; find "$R" -name '__pycache__' -prune -exec rm -rf {} +
 cp lib/libairy_core.so "$R/lib/"
 readelf -d "$R/lib/libairy_core.so" | grep -q 'ORIGIN' || { echo "lib/libairy_core.so 의 rpath 가 \$ORIGIN 이 아님: cmake -S cpp -B build && cmake --build build 로 다시 빌드"; exit 1; }
 
 echo "== Godot 4 (MIT)"
-GB=$(ls third_party/godot/Godot_v4*_linux.x86_64 2>/dev/null | sort | tail -1)
+GB=$(find third_party/godot -name 'Godot_v4*_linux.x86_64' -print 2>/dev/null | sort | tail -1 || true)
 if [ -z "$GB" ]; then
   fetch "https://github.com/godotengine/godot/releases/download/${GV}-stable/Godot_v${GV}-stable_linux.x86_64.zip" "$DL/godot.zip"
   unzip -q -o "$DL/godot.zip" -d "$DL/godot"; GB="$DL/godot/Godot_v${GV}-stable_linux.x86_64"
@@ -62,10 +71,28 @@ cp packaging/robokeepersim.desktop "$APPDIR/"
 "$PY" packaging/make_icon.py "$APPDIR/robokeepersim.png"
 mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"; cp "$APPDIR/robokeepersim.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/"
 
+echo "== 동봉 파이썬으로 연속 지령 점검"
+( cd "$R" && "$PY" -I -B - <<'PYTHON'
+import sys, tempfile
+sys.path.insert(0, ".")
+import torch
+from rl.p2 import Trainer
+from rl.p2_input import CHANNELS
+with tempfile.TemporaryDirectory() as out:
+    trainer = Trainer(out)
+    logits, _, _, _ = trainer.net.step(torch.zeros(1, CHANNELS))
+    assert logits.shape == (13,) and torch.isfinite(logits).all()
+    assert not any('robokeeper_infer_mlp' in key for key in sys.modules)
+    trainer.close()
+PYTHON
+)
+
 echo "== 동봉 파이썬으로 자체 점검 (헤드리스 회귀 1개)"
-( cd "$R" && RKSIM_RESULTS=/tmp/rksim_build_check PYTHONPATH="$R" "$PY" -I tools/run_regress.py scenarios/R02_low_slow.yaml --out /tmp/rksim_build_check/reg >/tmp/rksim_build_check.log 2>&1 ) && echo "   회귀 OK" || { echo "   회귀 실패 → /tmp/rksim_build_check.log"; tail -5 /tmp/rksim_build_check.log; exit 1; }
+( cd "$R" && RKSIM_RESULTS=/tmp/rksim_build_check PYTHONPATH="$R" "$PY" -I -B tools/run_regress.py scenarios/R02_low_slow.yaml --out /tmp/rksim_build_check/reg >/tmp/rksim_build_check.log 2>&1 ) && echo "   회귀 OK" || { echo "   회귀 실패 → /tmp/rksim_build_check.log"; tail -5 /tmp/rksim_build_check.log; exit 1; }
 
 echo "== AppImage"
 OUT="$B/RoboKeeperSim-${VER}-x86_64.AppImage"
-ARCH=x86_64 "$DL/appimagetool" --appimage-extract-and-run --no-appstream "$APPDIR" "$OUT" >/dev/null
+runtime=()
+if [ -f "$DL/runtime-x86_64" ]; then runtime=(--runtime-file "$DL/runtime-x86_64"); fi
+ARCH=x86_64 "$DL/appimagetool" --appimage-extract-and-run --no-appstream "${runtime[@]}" "$APPDIR" "$OUT" >/dev/null
 ls -la "$OUT"

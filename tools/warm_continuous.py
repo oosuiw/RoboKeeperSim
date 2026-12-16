@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Refit only the existing point policy's motion-onset head, offline."""
+"""Calibrate motion onset offline, keeping the zone predictor unchanged."""
 import argparse
 import hashlib
 from pathlib import Path
 import sys
+import shutil
+import tempfile
 
 import torch
 from torch.nn import functional as F
@@ -93,14 +95,63 @@ def fit(records, source, output, provenance):
     return net
 
 
+def motion_episode(rec, frames):
+    """Build a training-only onset target after projecting every point into the ROI."""
+    episode = []
+    moving = False
+    for t, key, transform, frame in frames:
+        if t >= rec.t_cross:
+            break
+        points, idx = observe(frame, transform, key)
+        timestamps = frame.timestamp.ravel()[idx]
+        hits = (frame.hit.ravel()[idx] & (frame.entity.ravel()[idx] == 6)
+                & (timestamps > rec.t_launch) & (timestamps <= t))
+        moving = moving or bool(hits.any())
+        episode.append(dict(points=points, moving_count=int(hits.sum()), target=0 if moving else -1))
+    return episode
+
+
+def fit_continuous(episodes, source, output, provenance):
+    """Export a v5 warm start without carrying over optimizer or validation state."""
+    from rl.p2 import Trainer, VERSION, calibrate_onset
+
+    source, output = Path(source), Path(output)
+    if source.resolve() == output.resolve():
+        raise ValueError('Choose a different output from the source checkpoint')
+    with tempfile.TemporaryDirectory() as d:
+        warm = Path(d) / 'warm.pt'
+        shutil.copyfile(source, warm)
+        trainer = Trainer(d)
+        try:
+            episodes = list(episodes)
+            loss = calibrate_onset(trainer.net, episodes)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            tmp = output.with_suffix('.tmp')
+            torch.save(dict(version=VERSION, geometry=geometry_id(), model=trainer.net.state_dict(),
+                            source_shots=trainer.source_shots, calibration_shots=len(episodes),
+                            source_sha256=hashlib.sha256(warm.read_bytes()).hexdigest(),
+                            calibration_loss=loss, provenance=provenance), tmp)
+            tmp.replace(output)
+            return loss
+        finally:
+            trainer.close()
+
+
 if __name__ == '__main__':
     from rl.warm_data import samples
 
     results = Path.home() / 'RoboKeeperSim_results'
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source', type=Path, default=results / 'oneshot/best.pt')
-    parser.add_argument('--out', type=Path, default=results / 'continuous/warm.pt')
+    parser.add_argument('--source', type=Path, default=results / 'continuous/best.pt')
+    parser.add_argument('--out', type=Path, default=results / 'continuous_v5/warm.pt')
     parser.add_argument('--seed', type=int, default=31001)
     parser.add_argument('--shots', type=int, default=120)
     args = parser.parse_args()
-    fit(samples(args.seed, args.shots), args.source, args.out, dict(seed=args.seed, shots=args.shots))
+    records = samples(args.seed, args.shots)
+    provenance = dict(seed=args.seed, shots=args.shots)
+    if torch.load(args.source, weights_only=True, map_location='cpu').get('version') == 3:
+        fit(records, args.source, args.out, provenance)
+    else:
+        loss = fit_continuous((motion_episode(*record) for record in records),
+                              args.source, args.out, provenance)
+        print(f'{args.shots} shots, motion loss {loss:.5f} → {args.out}')

@@ -57,12 +57,15 @@ python3 tools/run_regress.py scenarios/ --ros --stack  # 회귀를 실제 스택
 ## AppImage 빌드
 
 ```bash
-packaging/build_appimage.sh [버전]      # → build/appimage/RoboKeeperSim-<버전>-x86_64.AppImage (약 170 MB)
+packaging/build_appimage.sh [버전]      # → build/appimage/RoboKeeperSim-<버전>-x86_64.AppImage
 ```
 
-python-build-standalone 3.10 + numpy/scipy/PyYAML + RGL core + Godot 4.7.2 + `lib/libairy_core.so` + 코드·설정·모캡·시나리오·문서를 담고,
-동봉 파이썬으로 헤드리스 회귀 1개를 돌려 자체 점검합니다. 먼저 C++ 핫패스를 빌드해 두어야 하고, 같은 PC 에 BeaconSim 빌드가 있으면 내려받은 파일을 재사용합니다.
+python-build-standalone 3.10 + numpy/scipy/PyYAML + PyTorch 2.5.1 CPU + RGL core + Godot 4.7.2 + `lib/libairy_core.so` + 코드·설정·모캡·시나리오·문서를 담고,
+동봉 파이썬으로 연속 지령 모델 초기화와 추론, 헤드리스 회귀 1개를 점검합니다. 먼저 C++ 핫패스를 빌드해 두어야 하고, 같은 PC 에 BeaconSim 빌드가 있으면 내려받은 파일을 재사용합니다.
 `packaging/AppRun` 은 ROS 2 Humble 이 있으면 `setup.sh` 를 읽고, 결과를 `~/RoboKeeperSim_results`(`RKSIM_RESULTS`)에 둡니다. 라이선스 표기는 `packaging/THIRD_PARTY.md`.
+
+빌드 경로는 `RKSIM_BUILD_DIR`로 바꿀 수 있습니다. 기존 점군 정책에서 `python3 tools/warm_continuous.py`로 이동 시작 판정층을 보정합니다. 기본 입력은 `~/RoboKeeperSim_results/continuous/best.pt`이고 출력은 `~/RoboKeeperSim_results/continuous_v5/warm.pt`입니다. v4 또는 v5 입력은 기존 구역 예측 파라미터를 유지한 채 ROI 점군에서 현재 스캔과 1·2·4스캔 전의 차이를 학습합니다. v3 입력은 이전 보정 경로도 지원합니다. 학습용 시드로만 보정하고 고정 검증과 독립 평가 데이터는 제외합니다. 시뮬레이션 정답과 측정 시각으로 만든 움직임 표시는 학습과 채점에만 쓰입니다. 빌드 시 `RKSIM_WARM`으로 다른 보정 파일을 지정할 수 있습니다. AppImage에는 실행용 점군 모델, 헤드리스 학습과 평가가 포함됩니다. 실기 MLP와 학습 기록은 포함하지 않습니다. `packaging/continuous.sh`는 AppImage와 함께 설치하며 파일명은 `RKSIM_APPIMAGE`로 지정할 수 있습니다.
+
 
 ## 구성
 

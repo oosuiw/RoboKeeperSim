@@ -16,16 +16,46 @@ def frame(emit, stamp, entity=6):
 
 
 def test_early_weighted_rewards_and_change_costs():
-    assert score_commands([0, 5, 5, 5, 5, 5, 5], 1, 5)['reward'] == 36
-    assert score_commands([0, 4, 4, 4, 4, 4, 4], 1, 5)['rewards'] == [0, -5, -4, -3, -2, -1, -.5]
-    assert score_commands([0, 4, 5, 5], 1, 5)['reward'] == pytest.approx(-5+8+6-.06)
+    perfect = score_commands([0, 5, 5, 5, 5, 5, 5], 1, 5)
+    assert perfect['rewards'] == [0, 20, 10, 5, 3, 2, 1+10]
+    assert perfect['reward'] == 51
+    assert score_commands([0, 4, 4, 4, 4, 4, 4], 1, 5)['rewards'] == [0, -2, -1, -.5, -.3, -.2, -.1]
+    assert score_commands([0, 4, 5, 5], 1, 5)['reward'] == pytest.approx(-2+10+5-.06)
     assert score_commands([0, 5, 4, 5], 1, 5)['changes'] == 2
     assert score_commands([0, 5, 4, 5], 1, 5)['change_penalty'] == pytest.approx(.36)
     assert change_cost(5, 11, 5) == pytest.approx(4.8)
     assert change_cost(5, 11, 5) > change_cost(5, 4, 5) > change_cost(5, 5, 5)
-    assert score_commands([5, 5], 1, 5)['outcome'] == 'early'
-    assert score_commands([0, 0, 5], 1, 5)['outcome'] == 'late'
-    assert score_commands([0, 0], 1, 5)['reward'] == -5
+    assert score_commands([5, 4, 5], 0, 5)['reward'] > score_commands([5, 11, 5], 0, 5)['reward']
+
+
+@pytest.mark.parametrize('distance,penalty', [(1, 2), (2, 5), (3, 8), (4, 12), (11, 12)])
+def test_zone_error_is_graded_symmetric_and_tapers(distance, penalty):
+    for truth, zone in ((1, 1+distance), (12, 12-distance)):
+        result = score_commands([zone]*3, 0, truth)
+        assert result['rewards'] == [-penalty, -penalty/2, -penalty/4]
+        assert result['outcome'] == 'wrong'
+
+
+def test_timing_penalties_and_unobservable_onset():
+    early = score_commands([5]*30, 1, 5)
+    assert early['outcome'] == 'early' and early['reward'] == -20
+    late = score_commands([0, 0, 5], 1, 5)
+    assert late['outcome'] == 'late' and late['rewards'] == [0, -27, 10]
+    missing = score_commands([0, 0, 0], 1, 5)
+    assert missing['outcome'] == 'missing' and missing['rewards'] == [0, -27, -21]
+    assert missing['reward'] == sum(missing['rewards']) < late['reward']
+    assert score_commands([0, 0], None, 5)['reward'] == 0
+    assert score_commands([], None, 5)['reward'] == 0
+    assert score_commands([5, 5], None, 5)['reward'] == -20
+
+
+def test_waiting_never_beats_issuing_then_correcting():
+    # Check even the worst possible switch, in every direction and zone.
+    for truth in range(1, 13):
+        for later in range(1, 13):
+            waiting = score_commands([0, later], 0, truth)['reward']
+            for now in range(1, 13):
+                assert score_commands([now, later], 0, truth)['reward'] > waiting
 
 
 def test_ws_hull_and_structure():
@@ -116,7 +146,7 @@ def test_onset_latched_until_crossing_including_repeats_and_empty_scans(tmp_path
     assert a.recent[0]['outcome'] == 'wrong'
     assert shoot(a, 1, empty=True) == sent
     assert a.recent[-1]['outcome'] == 'early'
-    assert a.recent[-1]['reward'] == -5
+    assert a.recent[-1]['reward'] == -20
     a.close()
 
 
