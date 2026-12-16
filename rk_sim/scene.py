@@ -8,6 +8,7 @@
 import numpy as np
 
 from . import rgl
+from .ball import _cross3
 from .keeper_shape import KeeperShape
 
 # 개체 ID (정답 라벨)
@@ -266,8 +267,8 @@ class Scene:
             else:
                 z = d[i] / L[i]
             tmp = np.array([1.0, 0.0, 0.0]) if abs(z[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-            x = np.cross(tmp, z); x /= np.linalg.norm(x)
-            y = np.cross(z, x)
+            x = _cross3(tmp, z); x /= np.linalg.norm(x)
+            y = _cross3(z, x)
             T[:3, 0], T[:3, 1], T[:3, 2] = x, y, z * max(L[i], 1e-3)
             T[:3, 3] = seg[i, 0]
             e.set_transform(T)

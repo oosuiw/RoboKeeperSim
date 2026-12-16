@@ -1,5 +1,5 @@
 // Airy 센서 핫패스 (C API, ctypes 로 파이썬에서 사용).
-// - 프레임 = n_blocks x n_rings 빔. 블록을 chunk 로 나눠 RGL 그래프 하나씩 만들고, 캡처 때 chunk 마다
+// - 프레임 = n_blocks x n_rings 빔. 블록을 chunk 로 나눠 센서별 RGL 그래프를 재사용하고, 캡처 때 chunk 마다
 //   scene 콜백(물체 포즈 갱신) → 레이캐스트 → 서브레이 반환 선택 → 조직화 배열 채우기.
 // - 빔 발산: 중심 + 원뿔 둘레 (n_sub-1) 서브레이. strongest = 추정 세기(반사율 x 가중 x cos(입사) / d^2) 합이 큰 묶음.
 // 출력: dist/ent/inc/wgt (n_blocks*n_rings). 미반환은 dist = NaN, ent = 0.
@@ -36,12 +36,13 @@ namespace {
 
 struct Chunk {
     int b0, b1;
-    rgl_node_t rays = nullptr, range = nullptr, tf = nullptr, trace = nullptr, yld = nullptr;
+    std::vector<rgl_mat3x4f> poses;
     int n_rays = 0;
     double t_mid = 0;
 };
 
 struct Core {
+    rgl_node_t rays = nullptr, range = nullptr, tf = nullptr, trace = nullptr, yld = nullptr;
     AiryParams p;
     std::vector<float> dirs;        // B*R*3
     std::vector<float> origins;     // rotating SDK optical origin, B*R*3
@@ -130,7 +131,8 @@ void* airy_create_with_origins(const float* dirs, const float* origins, const ui
     for (auto& ch : c->chunks) {
         ch.n_rays = (ch.b1 - ch.b0) * R * S;
         ch.t_mid = 0.5 * (c->block_t[ch.b0] + c->block_t[ch.b1 - 1]);
-        std::vector<rgl_mat3x4f> poses(ch.n_rays);
+        auto& poses = ch.poses;
+        poses.resize(ch.n_rays);
         size_t k = 0;
         for (int b = ch.b0; b < ch.b1; ++b)
             for (int r = 0; r < R; ++r) {
@@ -143,16 +145,19 @@ void* airy_create_with_origins(const float* dirs, const float* origins, const ui
                     pose_from_dir(sd, origin, poses[k++]);
                 }
             }
-        bool ok = check(*c, rgl_node_rays_from_mat3x4f(&ch.rays, poses.data(), ch.n_rays), "rays_from_mat3x4f")
-               && check(*c, rgl_node_rays_set_range(&ch.range, &rng_v, 1), "rays_set_range")
-               && check(*c, rgl_node_rays_transform(&ch.tf, &eye), "rays_transform")
-               && check(*c, rgl_node_raytrace(&ch.trace, nullptr), "raytrace")
-               && check(*c, rgl_node_raytrace_configure_id(ch.trace, c->p.sensor_id), "configure_id")
-               && check(*c, rgl_node_points_yield(&ch.yld, fields, 4), "yield")
-               && check(*c, rgl_graph_node_add_child(ch.rays, ch.range), "add_child")
-               && check(*c, rgl_graph_node_add_child(ch.range, ch.tf), "add_child")
-               && check(*c, rgl_graph_node_add_child(ch.tf, ch.trace), "add_child")
-               && check(*c, rgl_graph_node_add_child(ch.trace, ch.yld), "add_child");
+        // Only one synchronous graph can be in flight per sensor. Preserve
+        // all original chunk boundaries and upload the matching poses before use.
+        if (c->rays) continue;
+        bool ok = check(*c, rgl_node_rays_from_mat3x4f(&c->rays, poses.data(), ch.n_rays), "rays_from_mat3x4f")
+               && check(*c, rgl_node_rays_set_range(&c->range, &rng_v, 1), "rays_set_range")
+               && check(*c, rgl_node_rays_transform(&c->tf, &eye), "rays_transform")
+               && check(*c, rgl_node_raytrace(&c->trace, nullptr), "raytrace")
+               && check(*c, rgl_node_raytrace_configure_id(c->trace, c->p.sensor_id), "configure_id")
+               && check(*c, rgl_node_points_yield(&c->yld, fields, 4), "yield")
+               && check(*c, rgl_graph_node_add_child(c->rays, c->range), "add_child")
+               && check(*c, rgl_graph_node_add_child(c->range, c->tf), "add_child")
+               && check(*c, rgl_graph_node_add_child(c->tf, c->trace), "add_child")
+               && check(*c, rgl_graph_node_add_child(c->trace, c->yld), "add_child");
         if (!ok) {
             if (err && err_n > 0) { std::strncpy(err, c->err.c_str(), err_n - 1); err[err_n - 1] = 0; }
             delete c;
@@ -183,16 +188,17 @@ int32_t airy_capture(void* h, const float* T_ws, double t_start, airy_scene_cb c
         double t_abs = t_start + ch.t_mid;
         if (cb) cb(t_abs, user);
         if (!check(*c, rgl_scene_set_time(nullptr, (uint64_t)std::llround(t_abs * 1e9)), "scene_set_time")) return -1;
-        if (!check(*c, rgl_node_rays_transform(&ch.tf, &T), "rays_transform")) return -2;
-        if (!check(*c, rgl_graph_run(ch.rays), "graph_run")) return -3;
+        if (!check(*c, rgl_node_rays_from_mat3x4f(&c->rays, ch.poses.data(), ch.n_rays), "rays_from_mat3x4f")) return -7;
+        if (!check(*c, rgl_node_rays_transform(&c->tf, &T), "rays_transform")) return -2;
+        if (!check(*c, rgl_graph_run(c->rays), "graph_run")) return -3;
         int32_t cnt = 0, sz = 0;
-        if (!check(*c, rgl_graph_get_result_size(ch.yld, RGL_FIELD_IS_HIT_I32, &cnt, &sz), "result_size")) return -4;
+        if (!check(*c, rgl_graph_get_result_size(c->yld, RGL_FIELD_IS_HIT_I32, &cnt, &sz), "result_size")) return -4;
         if (cnt != ch.n_rays) { c->err = "unexpected result count"; return -5; }
         c->hit.resize(cnt); c->dist.resize(cnt); c->ent.resize(cnt); c->inc.resize(cnt);
-        if (!check(*c, rgl_graph_get_result_data(ch.yld, RGL_FIELD_IS_HIT_I32, c->hit.data()), "result_data")) return -6;
-        if (!check(*c, rgl_graph_get_result_data(ch.yld, RGL_FIELD_DISTANCE_F32, c->dist.data()), "result_data")) return -6;
-        if (!check(*c, rgl_graph_get_result_data(ch.yld, RGL_FIELD_ENTITY_ID_I32, c->ent.data()), "result_data")) return -6;
-        if (!check(*c, rgl_graph_get_result_data(ch.yld, RGL_FIELD_INCIDENT_ANGLE_F32, c->inc.data()), "result_data")) return -6;
+        if (!check(*c, rgl_graph_get_result_data(c->yld, RGL_FIELD_IS_HIT_I32, c->hit.data()), "result_data")) return -6;
+        if (!check(*c, rgl_graph_get_result_data(c->yld, RGL_FIELD_DISTANCE_F32, c->dist.data()), "result_data")) return -6;
+        if (!check(*c, rgl_graph_get_result_data(c->yld, RGL_FIELD_ENTITY_ID_I32, c->ent.data()), "result_data")) return -6;
+        if (!check(*c, rgl_graph_get_result_data(c->yld, RGL_FIELD_INCIDENT_ANGLE_F32, c->inc.data()), "result_data")) return -6;
         size_t k = 0;
         for (int b = ch.b0; b < ch.b1; ++b)
             for (int r = 0; r < R; ++r, k += S) {
@@ -252,7 +258,7 @@ int32_t airy_capture(void* h, const float* T_ws, double t_start, airy_scene_cb c
 void airy_destroy(void* h) {
     auto* c = static_cast<Core*>(h);
     if (!c) return;
-    for (auto& ch : c->chunks) if (ch.rays) rgl_graph_destroy(ch.rays);
+    if (c->rays) rgl_graph_destroy(c->rays);
     delete c;
 }
 

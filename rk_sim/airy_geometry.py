@@ -49,12 +49,8 @@ def ray_table(sensor, n_blocks, azimuth_units=None):
     return azimuth, origins, directions, rings
 
 
-def sdk_points(distance, azimuth_units, sensor, channels=None):
-    """Report quantized SDK XYZ; ray distance is measured from the optical origin."""
-    distance = np.asarray(distance, dtype=np.float64)
-    valid = np.isfinite(distance) & (distance >= .2) & (distance <= float(np.float32(81.915)))
-    codes = np.rint(np.where(valid, distance, 0.) / .005)
-    distance = codes.astype(np.float32) * np.float32(.005)
+def sdk_angles(azimuth_units, sensor, channels=None):
+    """Float32 SDK angles are invariant across full sweeps of the same sensor."""
     raw_ticks = np.asarray(azimuth_units, dtype=np.int64)
     vertical_ticks = np.rint(np.asarray(sensor['vertical_deg']) * 100).astype(np.int64)
     horizontal_ticks = np.rint(np.asarray(sensor['horizontal_deg']) * 100).astype(np.int64)
@@ -68,9 +64,19 @@ def sdk_points(distance, azimuth_units, sensor, channels=None):
     final_angle = (raw_ticks + horizontal_ticks) * .01 * np.pi / 180
     cs = lambda value: np.cos(value).astype(np.float32)
     sn = lambda value: np.sin(value).astype(np.float32)
-    xyz = np.stack((distance * cs(vertical) * cs(final_angle) + np.float32(RXY_M) * cs(raw),
-                    -distance * cs(vertical) * sn(final_angle) - np.float32(RXY_M) * sn(raw),
-                    distance * sn(vertical) + np.float32(RZ_M)), -1)
+    return cs(vertical), sn(vertical), cs(final_angle), sn(final_angle), cs(raw), sn(raw)
+
+
+def sdk_points(distance, azimuth_units, sensor, channels=None, *, angles=None):
+    """Report quantized SDK XYZ; ray distance is measured from the optical origin."""
+    distance = np.asarray(distance, dtype=np.float64)
+    valid = np.isfinite(distance) & (distance >= .2) & (distance <= float(np.float32(81.915)))
+    codes = np.rint(np.where(valid, distance, 0.) / .005)
+    distance = codes.astype(np.float32) * np.float32(.005)
+    cv, sv, ca, sa, cr, sr = angles if angles is not None else sdk_angles(azimuth_units, sensor, channels)
+    xyz = np.stack((distance * cv * ca + np.float32(RXY_M) * cr,
+                    -distance * cv * sa - np.float32(RXY_M) * sr,
+                    distance * sv + np.float32(RZ_M)), -1)
     valid &= (distance >= np.float32(.2)) & (codes <= 16383)
     return np.where(valid[..., None], xyz, np.nan).astype(np.float32), distance, valid
 

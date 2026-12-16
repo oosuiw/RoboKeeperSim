@@ -45,6 +45,10 @@ rm -f "$R/tools/"{pretrain_p2,warm_continuous}.py
 cp "${RKSIM_WARM:-$HOME/RoboKeeperSim_results/continuous_v5/warm.pt}" "$R/config/continuous_warm.pt"
 chmod -R a+rX "$APPDIR/usr/python" "$R/config/continuous_warm.pt"
 rm -rf "$R/godot/.godot"; find "$R" -name '__pycache__' -prune -exec rm -rf {} +
+if [[ cpp/airy_core.cpp -nt lib/libairy_core.so ]]; then
+    echo "C++ 코어를 먼저 빌드하세요. cmake -S cpp -B build && cmake --build build" >&2
+    exit 1
+fi
 cp lib/libairy_core.so "$R/lib/"
 readelf -d "$R/lib/libairy_core.so" | grep -q 'ORIGIN' || { echo "lib/libairy_core.so 의 rpath 가 \$ORIGIN 이 아님: cmake -S cpp -B build && cmake --build build 로 다시 빌드"; exit 1; }
 
@@ -95,4 +99,7 @@ OUT="$B/RoboKeeperSim-${VER}-x86_64.AppImage"
 runtime=()
 if [ -f "$DL/runtime-x86_64" ]; then runtime=(--runtime-file "$DL/runtime-x86_64"); fi
 ARCH=x86_64 "$DL/appimagetool" --appimage-extract-and-run --no-appstream "${runtime[@]}" "$APPDIR" "$OUT" >/dev/null
-ls -la "$OUT"
+# Ship a companion launcher pointing at the exact image just built.
+sed "s|RoboKeeperSim-[0-9.]*-x86_64.AppImage|$(basename "$OUT")|" packaging/continuous.sh > "$B/RoboKeeperSim_Train.sh"
+chmod +x "$B/RoboKeeperSim_Train.sh"
+ls -la "$OUT" "$B/RoboKeeperSim_Train.sh"

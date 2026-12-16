@@ -8,6 +8,12 @@ from bisect import bisect_right
 
 import numpy as np
 
+
+def _cross3(a, b):
+    """Single 3-vector cross product without NumPy axis dispatch."""
+    return np.array([a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0]])
+
+
 G = 9.81
 # 사용자가 확인한 촬영 공의 근사 둘레 69cm.
 DEFAULT_BALL_RADIUS = .69 / (2 * np.pi)
@@ -35,10 +41,10 @@ def knuckle_accel(v, t, kn, p):
     if ramp <= 0.0:
         return np.zeros(3)
     d = v / speed
-    e1 = np.cross(d, [0.0, 0.0, 1.0])
+    e1 = _cross3(d, [0.0, 0.0, 1.0])
     n1 = np.linalg.norm(e1)
     e1 = e1 / n1 if n1 > 1e-9 else np.array([0.0, 1.0, 0.0])
-    e2 = np.cross(d, e1)
+    e2 = _cross3(d, e1)
     w = 2 * np.pi * kn['freq'] * t
     cl = kn['cl'] * ramp
     q = (p.rho * p.area) / (2 * p.mass) * speed ** 2
@@ -55,7 +61,7 @@ def acceleration(v, w, p, t=0.0, knuckle=None):
         a += knuckle_accel(v, t, knuckle, p)
     wm = np.linalg.norm(w)
     if wm > 1e-9 and p.magnus_max > 0:
-        d = np.cross(w, v)
+        d = _cross3(w, v)
         dn = np.linalg.norm(d)
         if dn > 1e-12:
             cl = min(p.magnus_slope * (p.radius * wm / speed), p.magnus_max)

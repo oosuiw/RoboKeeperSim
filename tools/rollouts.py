@@ -35,8 +35,12 @@ def capacity():
             text=True, timeout=3).strip())
     except (OSError, ValueError, subprocess.SubprocessError):
         return 1
-    # Each independent CUDA/OptiX context uses about 1.2 GiB on the target PC.
-    return max(1, min(cpu_slots(), (free-600)//1350))
+    # The 4090 headless launcher supplies a conservative budget for its active
+    # backend. Standalone callers keep the upstream default on other machines.
+    cost = max(1, int(os.environ.get('RKSIM_WORKER_MIB', '1350')))
+    slots = cpu_slots()
+    limit = int(os.environ.get('RKSIM_TESTED_WORKERS', slots))
+    return max(1, min(slots, limit, (free-600)//cost))
 
 
 def batch_size(workers):
@@ -62,6 +66,16 @@ def resource_failure(exc):
         'failed to allocate', 'bad alloc', 'cannot allocate memory'))
 
 
+def gpu_fault(exc):
+    # After a fatal MPS error the RGL cleanup error can mask the CUDA call.
+    if not isinstance(exc, RuntimeError):
+        return False
+    message = (str(exc) + ' ' + str(exc.__cause__) + ' ' + str(exc.__context__)).lower()
+    return ('cuda_error_illegal_address' in message or
+            'an illegal memory access was encountered' in message or
+            ('rgl error 2: invalid state' in message and 'unrecoverable error occurred' in message))
+
+
 def _init(event, barrier):
     global stop, ready
     stop, ready = event, barrier
@@ -77,13 +91,17 @@ def _collect(root, seed, n, version, probe=False):
     actor.seed = seed
     torch.manual_seed(seed)
     c = condition(seed)
-    engine = make_engine(c, seed=seed)
+    engine = None
+    frames = 0
     try:
+        engine = make_engine(c, seed=seed)
         seq = ShotSequencer(engine, c, np.random.default_rng(seed), log=lambda _: None, prediction_only=True)
+        seq.record_visuals = False
         seq.start_series(n)
         started = None
         while actor.count < n and not stop.is_set():
             key, frame = engine.step_to_next_frame()
+            frames += 1
             seq.on_frame(key, frame)
             actor.frame(seq, key, frame)
             seq.tick()
@@ -102,9 +120,16 @@ def _collect(root, seed, n, version, probe=False):
         # Copy by value. A sweep contains many small tensors, which would
         # otherwise each occupy an IPC descriptor in the learner.
         return pickle.dumps(actor.rollouts, protocol=5)
+    except Exception as exc:
+        print(f'collector pid={os.getpid()} seed={seed} version={version} '
+              f'frames={frames} shots={actor.count} error={exc}', flush=True)
+        raise
     finally:
-        engine.destroy()
-        actor.close()
+        try:
+            if engine is not None:
+                engine.destroy()
+        finally:
+            actor.close()
 
 
 def _evaluate(root, seed, n):
@@ -119,10 +144,15 @@ def _evaluate(root, seed, n):
 
 class Collectors:
     def __init__(self, workers):
+        self.workers = workers  # logical shards; never change on a GPU retry
+        self.recoveries = 0
+        self._open(workers)
+
+    def _open(self, workers):
         ctx = mp.get_context('spawn')
         self.stop = ctx.Event()
         self.ready = ctx.Barrier(workers)
-        self.workers = workers
+        self.parallelism = workers
         self.pool = ProcessPoolExecutor(workers, mp_context=ctx, initializer=_init,
                                         initargs=(self.stop, self.ready))
 
@@ -146,15 +176,33 @@ class Collectors:
             return None
         return self.workers / (max(end for _, end in spans) - min(start for start, _ in spans))
 
+    def _gather(self, job, args, due):
+        # Only the collector pool is replaceable. No trainer mutation, logs
+        # or optimizer steps until the full ordered group has been returned.
+        def run():
+            return self._wait([self.pool.submit(job, *a) for a in args], due)
+        try:
+            return run()
+        except RuntimeError as exc:
+            if not gpu_fault(exc) or self.parallelism <= 1 or self.recoveries:
+                raise
+            count = max(1, self.parallelism // 2)
+            print(f'GPU 오류로 수집 프로세스 교체 {self.parallelism} → {count}. '
+                  f'동일 시드와 배치로 한 번 재시도. {exc}', flush=True)
+            self.close()
+            if due():
+                raise
+            self._open(count)
+            self.recoveries += 1
+        return run()
+
     def collect(self, trainer, n, due):
-        jobs = []
+        args = []
         for i in range(min(n, self.workers)):
             seed = trainer.seed + trainer.count + i
             size = n // self.workers + int(i < n % self.workers)
-            jobs.append(self.pool.submit(_collect, trainer.root, seed, size, trainer.total))
-        # Complete the entire gather before committing any shot. A failed
-        # group can then be retried without duplicate records or updates.
-        batches = self._wait(jobs, due)
+            args.append((trainer.root, seed, size, trainer.total))
+        batches = self._gather(_collect, args, due)
         for batch in batches:
             for row, episode in pickle.loads(batch):
                 trainer.count += 1
@@ -162,7 +210,7 @@ class Collectors:
         trainer.save()
 
     def evaluate(self, root, seed, n, due):
-        return self._wait([self.pool.submit(_evaluate, root, seed, n)], due)[0]
+        return self._gather(_evaluate, [(root, seed, n)], due)[0]
 
     def close(self):
         self.stop.set()
