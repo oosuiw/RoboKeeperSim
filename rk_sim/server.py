@@ -20,7 +20,7 @@ from .godot_link import GODOT_DIR, ROOT, export_scene, godot_bin, pack, to_g, xf
 from .runner import DEFAULT_COND, ShotSequencer, make_engine, merge_cond
 from .session import PRESETS, RESULTS, USER_DIR, RegressRun, TestSession, default_test, save_regression, scenario_dirs
 
-__version__ = '0.4.5'
+__version__ = '0.4.6'
 FONT_DIR = os.path.join(GODOT_DIR, 'fonts')
 LIVE_GROUPS, LIVE_KEYS = US.LIVE_GROUPS, US.LIVE_KEYS
 

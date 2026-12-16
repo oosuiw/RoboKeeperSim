@@ -2,7 +2,7 @@
 # Companion to the installed AppImage. No Python/ROS environment needed on the host.
 set -euo pipefail
 dir="$(dirname "$(readlink -f "$0")")"
-app="${RKSIM_APPIMAGE:-$dir/RoboKeeperSim-0.4.5-x86_64.AppImage}"
+app="${RKSIM_APPIMAGE:-$dir/RoboKeeperSim-0.4.6-x86_64.AppImage}"
 unit=robokeeper-continuous
 export RKSIM_RESULTS="${RKSIM_RESULTS:-$HOME/RoboKeeperSim_results}"
 out="$RKSIM_RESULTS/continuous_v5"
