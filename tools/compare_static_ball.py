@@ -2,7 +2,7 @@
 """정지 공 비교: 실기 bag 의 공 관측(센서별 점 수·범위·구 피팅 중심) vs 심(RGL) 같은 배치.
 
 사용:  python3 tools/compare_static_ball.py <bag_dir> [--ball-z Z | --scan-z] [--frames 60]
-공의 x,y 는 실기 두 센서 피팅의 평균으로 두고, z 는 지정하거나 스캔한다 (바닥 접촉이면 floor_z + 0.105).
+공의 x,y 는 실기 두 센서 피팅의 평균으로 두고, z 는 지정하거나 스캔한다 (바닥 접촉이면 floor_z + 공 반지름).
 """
 import argparse, sys
 from pathlib import Path
@@ -11,28 +11,28 @@ from scipy.optimize import least_squares
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from rk_sim import rgl, scene as sc, airy  # noqa: E402
+from rk_sim import scene as sc  # noqa: E402
+from rk_sim.indoor400 import RADIUS_M  # noqa: E402
 
 DT = np.dtype([('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('i', '<f4'), ('ring', '<u2'), ('t', '<f8'), ('f', 'u1')])
 ROI = ((7.5, 9.5), (-0.6, 0.6), (-0.3, 1.0))   # base_link
-R_BALL = 0.105
 
 
-def sphere_fit(P, r=R_BALL):
+def sphere_fit(P, r=RADIUS_M):
     c0 = P.mean(0) + np.array([r * 0.7, 0, 0])
     f = lambda c: np.linalg.norm(P - c, axis=1) - r
     s = least_squares(f, c0)
     return s.x, f(s.x)
 
 
-def stats(frames_pts):
+def stats(frames_pts, radius=RADIUS_M):
     """frames_pts: 프레임별 (N,3) base_link 점 리스트."""
     cnt = np.array([len(P) for P in frames_pts])
     allP = np.concatenate([P for P in frames_pts if len(P)]) if cnt.sum() else np.zeros((0, 3))
     cents, resid = [], []
     for P in frames_pts:
         if len(P) >= 4:
-            c, r = sphere_fit(P); cents.append(c); resid += list(r)
+            c, r = sphere_fit(P, radius); cents.append(c); resid += list(r)
     cents = np.array(cents) if cents else np.full((1, 3), np.nan)
     return dict(n_mean=cnt.mean(), n_sd=cnt.std(), n_min=cnt.min(), n_max=cnt.max(),
                 ext=(allP.min(0), allP.max(0)) if len(allP) else None,
@@ -48,7 +48,7 @@ def fmt(s):
             f"sphere c {np.round(s['center'], 3)} sd {np.round(s['center_sd'], 3)} | resid p50/p95 {s['resid_p50']*1e3:.1f}/{s['resid_p95']*1e3:.1f} mm")
 
 
-def real_stats(bag, n_frames):
+def real_stats(bag, n_frames, radius=RADIUS_M):
     from rosbags.highlevel import AnyReader
     out, tfs = {}, {}
     with AnyReader([Path(bag)]) as r:
@@ -67,7 +67,7 @@ def real_stats(bag, n_frames):
                 frames.append(P[roi_mask(P)]); n += 1
                 if n >= n_frames:
                     break
-            out[key] = stats(frames)
+            out[key] = stats(frames, radius)
     return out, tfs
 
 
@@ -103,7 +103,7 @@ def sim_stats(sensors, scn, ball_center, n_frames, seed=0):
             P = fr.points().astype(np.float64)
             P = P @ s.T_bs[:3, :3].T + s.T_bs[:3, 3]
             frames.append(P[roi_mask(P)])
-        out[key] = stats(frames)
+        out[key] = stats(frames, scn.p['ball_radius'])
     return out
 
 
@@ -155,6 +155,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('bag')
     ap.add_argument('--frames', type=int, default=60)
+    ap.add_argument('--ball-radius', type=float, default=RADIUS_M,
+                    help='공 반지름 (m, 기본값 %(default)s)')
     ap.add_argument('--ball-z', type=float, default=None, help='공 중심 z (base_link). 생략 시 floor_z+r')
     ap.add_argument('--scan-z', action='store_true', help='z 를 스캔해 두 센서 피팅 중심을 가장 잘 재현하는 값 탐색')
     ap.add_argument('--range-noise', type=float, default=0.01)
@@ -165,14 +167,19 @@ def main():
     ap.add_argument('--rings', action='store_true', help='링별 히트(az, el, d, z) 실기 vs 심 출력')
     args = ap.parse_args()
 
+    if not np.isfinite(args.ball_radius) or args.ball_radius <= 0:
+        ap.error('--ball-radius must be positive and finite')
+
+    from rk_sim import rgl, airy
     rgl.configure_logging()
-    real, tfs = real_stats(args.bag, args.frames)
+    real, tfs = real_stats(args.bag, args.frames, args.ball_radius)
     print('[REAL]')
     for k, s in real.items():
         print(f'  {k}: {fmt(s)}')
     xy = np.mean([real['lidar1']['center'][:2], real['lidar2']['center'][:2]], axis=0)
 
-    scn = sc.Scene()
+    scn = sc.Scene(dict(ball_radius=args.ball_radius))
+    z = args.ball_z if args.ball_z is not None else scn.p['floor_z'] + scn.p['ball_radius']
     sensors = {}
     for key, fid, sid in (('lidar1', 'airy1_link', 1), ('lidar2', 'airy2_link', 2)):
         tr, q = tfs[fid]
@@ -186,10 +193,9 @@ def main():
     if args.rings:
         nf = 10
         print_rings('REAL', ring_summary_real(args.bag, nf), nf)
-        scn.set_ball(np.array([xy[0], xy[1], args.ball_z if args.ball_z is not None else scn.p['floor_z'] + R_BALL]))
+        scn.set_ball(np.array([xy[0], xy[1], z]))
         print_rings('SIM', ring_summary_sim(sensors, nf), nf)
     if args.scan_pitch:
-        z = args.ball_z if args.ball_z is not None else scn.p['floor_z'] + R_BALL
         for pitch in np.arange(-0.5, 0.51, 0.1):
             T = quat_to_T(*tfs['airy2_link']) @ airy.pose_xyz_rpy((0, 0, 0), (0, -np.radians(pitch), 0))
             sensors['lidar2'].destroy()
@@ -199,9 +205,9 @@ def main():
             s = sim['lidar2']; e = s['ext']
             print(f"[SIM] lidar2 pitch {pitch:+.1f}: {fmt(s)}")
         return
-    zs = [args.ball_z] if args.ball_z is not None else [scn.p['floor_z'] + R_BALL]
+    zs = [z]
     if args.scan_z:
-        zs = np.arange(0.20, 0.42, 0.01)
+        zs = np.unique(np.r_[z, np.arange(0.20, 0.42, 0.01)])
     best = None
     for z in zs:
         center = np.array([xy[0], xy[1], z])

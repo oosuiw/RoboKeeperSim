@@ -213,6 +213,9 @@ class ShotSequencer:
             sp = shotprof.sample_speed(self.rng, level, s)
             stype = shotprof.pick(self.rng, shotprof.SPIN_ORDER, sp_on, s['spin'])
             spn = shotprof.sample_spin(self.rng, stype, level)
+        # A rolling shot has no vertical aiming degree of freedom.
+        if s['mode'] == 'roll':
+            th = self.geo.ball_r
         tgt = np.array([self.geo.goal_x, ty, self.geo.floor_z + th])
         r = ballmod.solve_shot(p1, tgt, sp, np.array(spn['vec']), self.e.ball_params, goal_x=self.geo.goal_x, mode=s['mode'], knuckle=spn['knuckle'])
         if not r['ok']:
