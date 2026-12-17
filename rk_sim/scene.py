@@ -7,7 +7,6 @@
 """
 import numpy as np
 
-from . import rgl
 from .ball import _cross3
 from .keeper_shape import KeeperShape
 
@@ -189,6 +188,8 @@ class Scene:
         return v + np.asarray(center, float), f
 
     def _add(self, name, eid, mesh, T=None, ignored_by_sensor=None):
+        # Offline analysis can read the scene defaults without loading the GPU library.
+        from . import rgl
         v, f = mesh
         self.geoms[name] = (np.asarray(v, float), np.asarray(f, int))
         m = rgl.Mesh(v, f)

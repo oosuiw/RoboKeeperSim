@@ -2,7 +2,7 @@
 """지금 키퍼(실제 모터 모델)가 물리적으로 막을 수 있는 한계를 골대 평면 히트맵으로 그린다. 라이다·Godot 없이 rk_sim 물리만 쓴다.
 
 셀(y, h)마다: P1(8.5 m)에서 그 점을 노린 직선 슛의 비행시간 t_cross(속도별, 항력 포함)와, 첫 명령이 출발 뒤 t_cmd 에 정답 각으로
-들어갔을 때 모터 모델이 t_cross 까지 도달하는 각을 비교해 "막히는 최대 속도"를 구한다. 기준: 몸통 사각형과 공 원이 겹치면 차단
+들어갔을 때 모터 모델이 t_cross 까지 도달하는 각을 비교해 "막히는 최대 속도"를 구한다. 기준: 키퍼 윤곽과 공 원이 겹치면 차단
 (rk_sim.evaluate.Geometry.blocked, 시뮬레이터의 목표각 한계 ±82° 적용).
 
   python3 tools/plot_block_limits.py [--out results/block_limits.png] [--latencies 0 0.07 0.10 0.15 0.19]
@@ -15,20 +15,23 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from rk_sim import ball as ballmod, shots as shotprof              # noqa: E402
+from rk_sim.indoor400 import indoor_params                            # noqa: E402
+from rk_sim.runner import DEFAULT_COND, scene_params                 # noqa: E402
 from rk_sim.evaluate import Geometry                                 # noqa: E402
 from rk_sim.keeper import KeeperModel, ACCEPT_DEG                    # noqa: E402
 
-SCENE = dict(floor_z=-0.21, goal_x=-0.10, goal_width=2.90, goal_height=1.95, body_width=0.55, body_length=2.30,
-             pivot_height=0.26, ball_radius=0.105, goal_line_x=-0.10)
-P1 = np.array([8.5, 0.0, 0.29])
+SCENE = scene_params(DEFAULT_COND)
 KMH = 3.6
 
 
 def t_cross_table(speeds, geo, h=1.0):
     """속도별 비행시간 (골 중앙 높이 h 표적, 항력 포함). 표적 위치에 따른 차이는 2 % 미만."""
+    params = indoor_params(geo.floor_z, geo.ball_r)
+    start = np.array([DEFAULT_COND['shot']['x0'], 0.0, geo.floor_z + geo.ball_r])
+    target = np.array([geo.goal_x, 0.0, geo.floor_z + h])
     out = {}
     for s in speeds:
-        r = ballmod.solve_shot(P1, np.array([geo.goal_x, 0.0, geo.floor_z + h]), s, 0.0, ballmod.BallParams(), goal_x=geo.goal_x)
+        r = ballmod.solve_shot(start, target, s, params=params, goal_x=geo.goal_x)
         out[s] = r['t_cross'] if r['ok'] else np.nan
     return out
 
@@ -48,12 +51,16 @@ def main():
     ap.add_argument('--latencies', type=float, nargs='+', default=[0.0, 0.07, 0.10, 0.15, 0.19])
     ap.add_argument('--ny', type=int, default=58)
     ap.add_argument('--nh', type=int, default=37)
+    ap.add_argument('--ball-radius', type=float, default=SCENE['ball_radius'],
+                    help='공 반지름 (m, 기본값 %(default)s)')
     a = ap.parse_args()
+    if not np.isfinite(a.ball_radius) or a.ball_radius <= 0:
+        ap.error('--ball-radius must be positive and finite')
 
-    geo = Geometry(SCENE)
+    geo = Geometry(dict(SCENE, ball_radius=a.ball_radius))
     speeds = np.arange(8.0, 45.01, 0.5)
     tc = t_cross_table(speeds, geo)
-    ys = np.linspace(-(geo.half_w * 0 + SCENE['goal_width'] / 2 - geo.ball_r), SCENE['goal_width'] / 2 - geo.ball_r, a.ny)
+    ys = np.linspace(-SCENE['goal_width'] / 2 + geo.ball_r, SCENE['goal_width'] / 2 - geo.ball_r, a.ny)
     hs = np.linspace(geo.ball_r, SCENE['goal_height'] - geo.ball_r, a.nh)
 
     # 목표각별 모터 궤적 (0.25° 간격) — 속도와 무관하므로 한 번만
@@ -173,7 +180,7 @@ def main():
     cb.set_label('막을 수 있는 최대 공 속도 (km/h, 162 = 상한)   초등 54 · 고등 83 · 프로 101', color='#ddd')
     cb.ax.tick_params(colors='#ccc')
     fig.suptitle(f'로봇 키퍼 물리 차단 한계   P1 8.5 m 직선 슛 · 정답 각 명령 · 모터 모델(±{ACCEPT_DEG:g}° 클램프, 데드타임 16 ms, 620°/s, 9000°/s²)\n'
-                 f'흰 선 12 구역 · 파선 정지 시 몸통(0.55 × 2.30 m) · 붉은 점선 아래 = 정답 각 {ACCEPT_DEG:g}° 초과 · 진한 적색 = 지연 0 이어도 못 막음',
+                 f'흰 선 12 구역 · 파선 정지 시 몸통({SCENE["body_width"]:.2f} × {SCENE["body_length"]:.2f} m) · 붉은 점선 아래 = 정답 각 {ACCEPT_DEG:g}° 초과 · 진한 적색 = 지연 0 이어도 못 막음',
                  fontsize=11, color='white', y=0.995)
     fig.subplots_adjust(top=0.90, hspace=0.32, wspace=0.22)
     os.makedirs(os.path.dirname(a.out) or '.', exist_ok=True)
