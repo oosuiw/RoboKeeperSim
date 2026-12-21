@@ -2,13 +2,20 @@
 set -euo pipefail
 cd "$(dirname "$(realpath "$0")")/.."
 unit=robokeeper-p3-qrsac
-py="${RKSIM_PYTHON:-$(command -v python3)}"
-py=$(command -v "$py")
+unset PYTHONHOME PYTHONPATH
+py="${RKSIM_PYTHON:-$PWD/.venv/bin/python}"
 export RKSIM_RESULTS="${RKSIM_RESULTS:-$HOME/RoboKeeperSim_results}"
 root="$RKSIM_RESULTS/experiments/학습"
-bundle="${RKSIM_BUNDLE:-$root/p3_bundle}"
+bundle="${RKSIM_BUNDLE:-$PWD/models/p3}"
 runs="$root/p3_live"
 action="${1:-watch}"
+case "$action" in
+    start|watch|status)
+        if ! py=$(command -v "$py") || [[ ! -x "$py" ]]; then
+            echo '학습용 Python을 찾을 수 없습니다. 저장소에서 ./setup.sh 를 실행하세요.' >&2
+            exit 1
+        fi ;;
+esac
 if [[ "$action" == start ]]; then
     mkdir -p "$runs"
     exec 9>"$runs/start.lock"
@@ -29,10 +36,14 @@ if [[ "$action" == start ]]; then
         exit 2
     fi
     out=$("$py" -B -c "from rk_sim.result_paths import new_run; print(new_run('experiments/학습','p3_live'))")
+    env_args=()
+    for name in RGL_LIB AIRY_CORE_LIB; do
+        if [[ -n "${!name:-}" ]]; then env_args+=("--setenv=$name=${!name}"); fi
+    done
     systemd-run --user --unit="$unit" --collect --working-directory="$PWD" \
         --setenv=OMP_NUM_THREADS=1 --setenv=MKL_NUM_THREADS=1 --setenv=OPENBLAS_NUM_THREADS=1 \
         --property="StandardOutput=append:$out/background.log" --property=StandardError=inherit \
-        --property=TimeoutStopSec=90 --setenv="RKSIM_RESULTS=$RKSIM_RESULTS" --setenv="PYTHONPATH=$PWD${PYTHONPATH:+:$PYTHONPATH}" "$py" -B -u -m tools.train_live_p3 "$bundle" "$out" "${warm[@]}"
+        --property=TimeoutStopSec=90 --setenv="RKSIM_RESULTS=$RKSIM_RESULTS" --setenv="PYTHONPATH=$PWD" --setenv=PYTHONHOME= "${env_args[@]}" "$py" -B -u -m tools.train_live_p3 "$bundle" "$out" "${warm[@]}"
     ln -s "$out" "$runs/.latest.$$"
     mv -Tf "$runs/.latest.$$" "$runs/latest"
     echo "$out"

@@ -5,6 +5,19 @@ from rl.zone_control import rollout
 from tools.train_p3 import stop_reason, PATIENCE
 
 
+def test_bundled_p3_models_load():
+    from pathlib import Path
+    from tools.encode_p3 import fingerprints
+    from tools.train_p3 import setup
+    from rl.live_p3 import LivePolicy
+
+    bundle = Path(__file__).resolve().parents[1] / "models/p3"
+    hashes = fingerprints(bundle)
+    policy = LivePolicy(bundle / "observer.pt", bundle / "gate.pt", bundle / "policy.pt")
+    policy.actor = setup(bundle, hashes)
+    assert policy.actor.first_count > 0
+
+
 def test_rewards_and_reversal():
     def score(a, p=-1, age=0, old=-1):
         return p3_reward(*map(torch.tensor, (a, 4, p, age, old))).item()

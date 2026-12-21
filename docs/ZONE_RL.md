@@ -141,7 +141,15 @@ python3 -B tools/eval_zone_rl.py "$GATE" --models "$POLICY" --test "$OUT/candida
 
 ## 시뮬레이터에서 매번 새 슛으로 P3 QR-SAC 학습하기
 
-Linux에서 systemd 사용자 서비스와 GPU 시뮬레이터를 준비한다. 저장소 루트에서 `bash tools/p3_qrsac.sh start`를 실행한다. `RKSIM_PYTHON`으로 가상환경의 Python 실행 파일을, `RKSIM_BUNDLE`로 지도학습 모델 폴더의 절대 경로를 지정할 수 있다. 기본값은 현재 환경의 `python3`와 결과 루트 아래 `experiments/학습/p3_bundle`이다. 이 폴더에는 `observer.pt`, `gate.pt`, `policy.pt`와 각 파일의 SHA-256을 `models[파일명].sha256`에 담은 `manifest.json`이 필요하다. 가중치는 저장소에 포함하지 않는다.
+Ubuntu 22.04에서 Python 3.10과 python3-venv, systemd 사용자 서비스, [GPU 라이다 라이브러리](DEVELOPMENT.md#설치-소스)를 준비한다. 저장소 루트에서 아래 명령을 실행한다. 설치 스크립트는 저장소의 `.venv`에 Python 패키지만 설치한다. 점군은 NVIDIA GPU에서 RGL로 만들고 신경망은 CPU용 PyTorch로 학습한다. ROS와 실기 워크스페이스는 필요하지 않다.
+
+```bash
+./setup.sh
+./tools/p3_qrsac.sh start
+./tools/p3_qrsac.sh watch
+```
+
+저장소의 `models/p3/`에 초기 가중치 `observer.pt`, `gate.pt`, `policy.pt`와 SHA-256 검증용 `manifest.json`을 포함한다. 학습 결과는 기본적으로 `~/RoboKeeperSim_results/experiments/학습/p3_live/`에 저장한다. `RKSIM_BUNDLE`로 다른 모델 폴더의 절대 경로를 지정할 수 있다. 기본 Python은 저장소의 `.venv/bin/python`이며 `RKSIM_PYTHON`에 다른 실행 파일의 절대 경로를 지정할 수 있다.
 
 터미널에서 `start`로 새 실험을 열고 `watch`로 추이를 확인한다. `status`는 한 번 출력하며 `stop`은 중지를 요청한다. 한 배치의 학습이 끝날 때마다 정책을 저장한다. 중지하면 미완료 배치는 버린다. `start`는 지정한 지도학습 모델에서 출발한다. `start --resume`은 직전 실행의 `last.pt`에서 방향과 감지 가중치를 이어받는다. 방향만 학습했던 파일이면 감지기는 지도학습 후보에서 가져온다. 두 경우 모두 새 난수 시드로 새 슛을 생성하며 슛 수, 평가용 신경망(critic), 옵티마이저와 경험 버퍼를 초기화한다. 기존 실험 결과는 보존한다.
 

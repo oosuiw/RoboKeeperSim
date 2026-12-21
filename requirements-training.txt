@@ -1,0 +1,8 @@
+# Linux x86_64 / Python 3.10. RGL uses the GPU, PyTorch runs on CPU.
+--extra-index-url https://download.pytorch.org/whl/cpu
+numpy==1.26.4
+scipy==1.13.1
+PyYAML==6.0.2
+torch==2.5.1+cpu
+pytest==8.3.5
+-r requirements.txt

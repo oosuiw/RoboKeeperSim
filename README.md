@@ -47,6 +47,8 @@ RoboKeeperSim 은 그 라이다 2대가 보는 것을 **실제 드라이버와 �
 
 ## 바로 실행
 
+소스에서 P3 QR-SAC을 학습하려면 저장소 루트에서 `./setup.sh`로 독립 Python 환경을 만듭니다. 초기 가중치는 `models/p3/`에 포함돼 있습니다. [GPU 라이다 준비 및 학습 실행 방법](docs/ZONE_RL.md#시뮬레이터에서-매번-새-슛으로-p3-qr-sac-학습하기)을 확인하세요.
+
 [릴리스](https://github.com/oosuiw/RoboKeeperSim/releases/latest)에서 AppImage 를 받습니다. Ubuntu 22.04, NVIDIA RTX GPU(드라이버 515 이상), Vulkan 이 필요합니다.
 
 ```bash
