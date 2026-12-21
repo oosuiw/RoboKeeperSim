@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$(realpath "$0")")/.."
-unit=robokeeper-p3-qrsac
+unit="${RKSIM_P3_UNIT:-robokeeper-p3-qrsac}"
 unset PYTHONHOME PYTHONPATH
 py="${RKSIM_PYTHON:-$PWD/.venv/bin/python}"
 export RKSIM_RESULTS="${RKSIM_RESULTS:-$HOME/RoboKeeperSim_results}"
@@ -37,13 +37,21 @@ if [[ "$action" == start ]]; then
     fi
     out=$("$py" -B -c "from rk_sim.result_paths import new_run; print(new_run('experiments/학습','p3_live'))")
     env_args=()
-    for name in RGL_LIB AIRY_CORE_LIB; do
+    # The AppImage launcher is temporary. The service must open its own image.
+    workdir="$PWD"
+    command=("$py" -B -u -m tools.train_live_p3 "$bundle")
+    if [[ -n "${RKSIM_P3_IMAGE:-}" ]]; then
+        workdir="$out"
+        command=("$RKSIM_P3_IMAGE" --appimage-extract-and-run --p3-train)
+    fi
+    for name in RGL_LIB AIRY_CORE_LIB RKSIM_BUNDLE RKSIM_TESTED_WORKERS; do
         if [[ -n "${!name:-}" ]]; then env_args+=("--setenv=$name=${!name}"); fi
     done
-    systemd-run --user --unit="$unit" --collect --working-directory="$PWD" \
+    systemd-run --user --unit="$unit" --collect --working-directory="$workdir" \
         --setenv=OMP_NUM_THREADS=1 --setenv=MKL_NUM_THREADS=1 --setenv=OPENBLAS_NUM_THREADS=1 \
         --property="StandardOutput=append:$out/background.log" --property=StandardError=inherit \
-        --property=TimeoutStopSec=90 --setenv="RKSIM_RESULTS=$RKSIM_RESULTS" --setenv="PYTHONPATH=$PWD" --setenv=PYTHONHOME= "${env_args[@]}" "$py" -B -u -m tools.train_live_p3 "$bundle" "$out" "${warm[@]}"
+        --property=TimeoutStopSec=90 --setenv="RKSIM_RESULTS=$RKSIM_RESULTS" --setenv="PYTHONPATH=$workdir" --setenv=PYTHONHOME= \
+        "${env_args[@]}" "${command[@]}" "$out" "${warm[@]}"
     ln -s "$out" "$runs/.latest.$$"
     mv -Tf "$runs/.latest.$$" "$runs/latest"
     echo "$out"

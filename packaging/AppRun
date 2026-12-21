@@ -16,7 +16,7 @@ from_bashrc() {
 if [ -z "$ROS_DOMAIN_ID" ]; then v=$(from_bashrc ROS_DOMAIN_ID); [ -n "$v" ] && export ROS_DOMAIN_ID="$v"; fi
 if [ -z "$RMW_IMPLEMENTATION" ]; then v=$(from_bashrc RMW_IMPLEMENTATION); [ -n "$v" ] && export RMW_IMPLEMENTATION="$v"; fi
 case "$1" in
-  --monitor|--headless-train|--headless-eval|--train-continuous|--eval-continuous|--train-early|--eval-early|--train-p2|--eval-p2) unset PYTHONPATH ;;
+  --p3|--p3-train|--monitor|--headless-train|--headless-eval|--train-continuous|--eval-continuous|--train-early|--eval-early|--train-p2|--eval-p2) unset PYTHONPATH ;;
   *)
     if [ -z "$RKSIM_NO_ROS" ] && [ -f /opt/ros/humble/setup.sh ]; then
       . /opt/ros/humble/setup.sh >/dev/null 2>&1 || true
@@ -29,6 +29,13 @@ cd "$ROOT"
 NOROS=""
 [ -n "$RKSIM_NO_ROS" ] && NOROS="--no-ros"
 case "$1" in
+  --p3)
+    shift
+    export RKSIM_PYTHON="$PY" RKSIM_P3_IMAGE="${RKSIM_P3_IMAGE:-$APPIMAGE}"
+    exec bash "$ROOT/tools/p3_qrsac.sh" "$@" ;;
+  --p3-train)
+    shift
+    exec "$PY" -B -u -m tools.train_live_p3 "${RKSIM_BUNDLE:-$ROOT/models/p3}" "$@" ;;
   --monitor) shift; exec "$PY" -u "$ROOT/tools/train_monitor.py" "$@" ;;
   --headless-train) shift; exec "$PY" -u "$ROOT/tools/train_early.py" "$@" ;;
   --headless-eval) shift; exec "$PY" -u "$ROOT/tools/eval_early.py" "$@" ;;

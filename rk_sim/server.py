@@ -21,7 +21,7 @@ from .runner import DEFAULT_COND, ShotSequencer, make_engine, merge_cond
 from .result_paths import model_dir
 from .session import PRESETS, RESULTS, USER_DIR, RegressRun, TestSession, default_test, save_regression, scenario_dirs
 
-__version__ = '0.4.7'
+__version__ = '0.5.0'
 FONT_DIR = os.path.join(GODOT_DIR, 'fonts')
 LIVE_GROUPS, LIVE_KEYS = US.LIVE_GROUPS, US.LIVE_KEYS
 

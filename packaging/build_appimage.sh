@@ -29,10 +29,10 @@ fetch "$TOOL_URL" "$DL/appimagetool"; chmod +x "$DL/appimagetool"
 echo "== 파이썬 런타임"
 tar -xzf "$DL/python.tar.gz" -C "$APPDIR/usr"          # → usr/python
 PY="$APPDIR/usr/python/bin/python3"
-"$PY" -m pip install -q --no-cache-dir -U pip
-"$PY" -m pip install -q --no-cache-dir -r requirements.txt
-# Only the policy uses CPU PyTorch. RGL keeps using the host NVIDIA driver.
-"$PY" -m pip install -q --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu 'torch==2.5.1+cpu'
+# Use the same tested runtime versions as setup.sh, excluding the test runner.
+grep -v '^pytest==' requirements-training.txt > "$stage/runtime-requirements.txt"
+sed -i "s|^-r requirements.txt|-r $PWD/requirements.txt|" "$stage/runtime-requirements.txt"
+"$PY" -m pip install --disable-pip-version-check -q -r "$stage/runtime-requirements.txt"
 "$PY" -m pip check
 "$PY" -c "import numpy, scipy, yaml; print('패키지 확인 OK', numpy.__version__, scipy.__version__)"
 find "$APPDIR/usr/python" -name '__pycache__' -type d -prune -exec rm -rf {} +
@@ -46,7 +46,10 @@ cp -r rk_sim config assets scenarios tools godot launch docs README.md "$R/"
 rm -rf "$R/tools/sim2real"
 mkdir -p "$R/rl"
 cp rl/{__init__,common,direction,ball_direction,early_direction,motion,p2,p2_input,scan_data}.py "$R/rl/"
-# Only the distilled student ships. Offline training tools and WS files stay outside.
+cp rl/{ball_presence,roi_semantic,observed_zone,live_p3,joint_onset,zone_*}.py "$R/rl/"
+mkdir -p "$R/models/p3"
+cp models/p3/{gate.pt,observer.pt,policy.pt,manifest.json} "$R/models/p3/"
+# PPO has its own continuous warm start.
 rm -f "$R/tools/"{pretrain_p2,warm_continuous}.py
 model_dir="${RKSIM_RESULTS:-$HOME/RoboKeeperSim_results}/continuous_v7"
 warm="$model_dir/ball_direction.pt"
@@ -91,6 +94,12 @@ sys.path.insert(0, ".")
 import torch
 from rl.p2 import Trainer
 from rl.p2_input import CHANNELS
+from pathlib import Path
+from tools.train_live_p3 import LivePolicy, fingerprints, setup
+bundle = Path("models/p3")
+policy = LivePolicy(bundle/'observer.pt', bundle/'gate.pt', bundle/'policy.pt')
+policy.actor = setup(bundle, fingerprints(bundle))
+assert policy.actor.first_count > 0
 with tempfile.TemporaryDirectory() as out:
     trainer = Trainer(out)
     logits, _, _, _ = trainer.net.step(torch.zeros(1, CHANNELS))
@@ -111,4 +120,5 @@ ARCH=x86_64 "$DL/appimagetool" --appimage-extract-and-run --no-appstream "${runt
 # Ship a companion launcher pointing at the exact image just built.
 sed "s|RoboKeeperSim-[0-9.]*-x86_64.AppImage|$(basename "$OUT")|" packaging/continuous.sh > "$B/RoboKeeperSim_Train.sh"
 chmod +x "$B/RoboKeeperSim_Train.sh"
-ls -la "$OUT" "$B/RoboKeeperSim_Train.sh"
+(cd "$B" && sha256sum "$(basename "$OUT")" RoboKeeperSim_Train.sh > SHA256SUMS)
+ls -la "$OUT" "$B/RoboKeeperSim_Train.sh" "$B/SHA256SUMS"

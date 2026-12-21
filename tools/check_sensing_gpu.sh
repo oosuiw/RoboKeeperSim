@@ -4,7 +4,7 @@ set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 out_dir="${RKSIM_GPU_RESULTS:-}"
 python_bin="${RKSIM_PYTHON:-python3}"
-appimage_path="${1:-${RKSIM_APPIMAGE:-$HOME/RoboKeeperSim-0.4.7-x86_64.AppImage}}"
+appimage_path="${1:-${RKSIM_APPIMAGE:-$HOME/RoboKeeperSim-0.5.0-x86_64.AppImage}}"
 
 nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
 "$python_bin" - <<'PY'
