@@ -15,6 +15,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from rk_sim import ball as ballmod, shots as shotprof              # noqa: E402
+from rk_sim.result_paths import output_path
 from rk_sim.indoor400 import indoor_params                            # noqa: E402
 from rk_sim.runner import DEFAULT_COND, scene_params                 # noqa: E402
 from rk_sim.evaluate import Geometry                                 # noqa: E402
@@ -47,13 +48,14 @@ def keeper_traj(target_deg, horizon=1.2, dt=1e-3):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--out', default='results/block_limits.png')
+    ap.add_argument('--out')
     ap.add_argument('--latencies', type=float, nargs='+', default=[0.0, 0.07, 0.10, 0.15, 0.19])
     ap.add_argument('--ny', type=int, default=58)
     ap.add_argument('--nh', type=int, default=37)
     ap.add_argument('--ball-radius', type=float, default=SCENE['ball_radius'],
                     help='공 반지름 (m, 기본값 %(default)s)')
     a = ap.parse_args()
+    a.out = str(output_path(a.out, 'block_limits', 'limits.png', group='experiments/기구'))
     if not np.isfinite(a.ball_radius) or a.ball_radius <= 0:
         ap.error('--ball-radius must be positive and finite')
 

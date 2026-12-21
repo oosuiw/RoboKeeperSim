@@ -9,6 +9,7 @@ import torch
 from torch.nn import functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rk_sim.result_paths import output_path
 from rl.p2 import Policy
 from rl.p2_input import geometry_id
 from rl.warm_data import load_base, prepare, samples
@@ -93,13 +94,13 @@ def fit(records, output, seed=31001, epochs=80):
 
 
 if __name__ == '__main__':
-    root = Path(os.environ.get('RKSIM_RESULTS') or Path.home() / 'RoboKeeperSim_results')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seed', type=int, default=31001)
     parser.add_argument('--shots', type=int, default=120)
     parser.add_argument('--epochs', type=int, default=80)
-    parser.add_argument('--out', type=Path, default=root / 'oneshot/warm.pt')
+    parser.add_argument('--out', type=Path)
     args = parser.parse_args()
+    args.out = output_path(args.out, 'pretrain_p2', 'warm.pt', group='experiments/학습')
     if min(args.epochs, args.shots) < 1:
         parser.error('shots and epochs must be positive')
     fit(samples(args.seed, args.shots), args.out, args.seed, args.epochs)

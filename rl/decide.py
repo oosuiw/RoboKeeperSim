@@ -26,6 +26,7 @@ import torch
 import torch.nn as nn
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from rk_sim.result_paths import output_path
 from rl.oracle import GEO, geometry_for_floor  # noqa: E402
 
 LIMIT = 75.0
@@ -372,11 +373,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('cmd', choices=['train', 'eval'])
     ap.add_argument('--pred', required=True)
-    ap.add_argument('--out', required=True)
+    ap.add_argument('--out')
     ap.add_argument('--ppo')
     ap.add_argument('--iters', type=int, default=400)
     ap.add_argument('--batch', type=int, default=4096)
     a = ap.parse_args()
+    if a.out is None:
+        filename = 'ppo.pt' if a.cmd == 'train' else 'eval.json'
+        a.out = str(output_path(None, 'decide_' + a.cmd, filename, group='experiments/학습'))
     train(a) if a.cmd == 'train' else evaluate(a)
 
 

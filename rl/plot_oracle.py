@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""0단계 오라클 차단율 그림 (results/rl/oracle_val.json → results/rl/fig_oracle.png)."""
-import json, os
+"""Draw the oracle report from an optional JSON path into the same directory."""
+import json, os, sys
+from pathlib import Path
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')
@@ -10,8 +11,17 @@ for f in fm.findSystemFonts():
     if 'NotoSansCJK-Regular' in f:
         fm.fontManager.addfont(f)
 plt.rcParams['font.family'] = 'Noto Sans CJK JP'
-D = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'results', 'rl')
-o = json.load(open(os.path.join(D, 'oracle_val.json')))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from rk_sim.result_paths import results_root
+if len(sys.argv) > 1:
+    source = Path(sys.argv[1])
+else:
+    runs = results_root() / 'experiments/학습/oracle'
+    legacy = Path(__file__).resolve().parents[1] / 'results/rl/oracle_val.json'
+    source = max(runs.glob('*/oracle_val.json'), key=lambda p: p.stat().st_mtime_ns, default=legacy)
+D = os.path.dirname(os.path.abspath(source))
+with open(source) as f:
+    o = json.load(f)
 V = o['variants']
 L = ['u12', 'hs', 'amateur', 'pro']
 LK = {'u12': 'U12', 'hs': '고등', 'amateur': '아마추어', 'pro': '프로'}
@@ -50,5 +60,8 @@ for x in ax:
 fig.suptitle(f'0단계 오라클: 심 정답 공 위치 + 잡음 → 중력 탄도 피팅 → 모터 모델 ({o["n"]}슛, 첫 관측 도착 중앙 {o["first_obs_med"] * 1000:.0f} ms, 스택 지연 36 ms 포함)',
              x=0.01, ha='left', fontsize=12.5)
 fig.tight_layout(rect=(0, 0, 1, 0.95))
+if source.resolve().is_relative_to(Path(__file__).resolve().parents[1] / 'results'):
+    from rk_sim.result_paths import new_run
+    D = new_run('experiments/학습', 'oracle_plot')
 fig.savefig(os.path.join(D, 'fig_oracle.png'), dpi=110)
 print(os.path.abspath(os.path.join(D, 'fig_oracle.png')))

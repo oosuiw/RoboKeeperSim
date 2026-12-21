@@ -160,7 +160,8 @@ def test_generator_refuses_to_overwrite_existing_seed_before_running_simulator(t
     tree=ast.parse((ROOT/'rl/gen_shots.py').read_text())
     tree.body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='main']
     from rk_sim.timing import AVAILABLE_PROFILES
-    ns=dict(argparse=argparse,glob=glob,os=os,AVAILABLE_PROFILES=AVAILABLE_PROFILES)
+    from rk_sim.result_paths import output_path
+    ns=dict(argparse=argparse,glob=glob,os=os,AVAILABLE_PROFILES=AVAILABLE_PROFILES,output_path=output_path)
     exec(compile(tree,'production shot generator','exec'),ns)
     monkeypatch.setattr(sys,'argv',['gen_shots.py','--out',str(tmp_path),'--n','1','--seed','1'])
     with pytest.raises(FileExistsError,match='preserve'):ns['main']()

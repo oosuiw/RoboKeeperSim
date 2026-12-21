@@ -11,8 +11,12 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+import sys
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rk_sim.result_paths import output_path
 
 
 def summary(values):
@@ -99,7 +103,7 @@ def fit_profile(rows, profile_name='recent_20261201', source=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('csv', type=Path)
-    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--out', type=Path)
     parser.add_argument('--name', default='recent_20261201')
     args = parser.parse_args()
     raw = args.csv.read_bytes()
@@ -107,6 +111,7 @@ def main():
         rows = list(csv.DictReader(handle))
     profile = fit_profile(rows, args.name, source=dict(filename=args.csv.name, sha256=hashlib.sha256(raw).hexdigest(),
         note='Export of saved shot bags; source sessions and per-session sample spans below.'))
+    args.out = output_path(args.out, 'timing_profile', 'profile.json', group='sim2real')
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(profile, ensure_ascii=False, indent=2, allow_nan=False)+'\n')
     print(json.dumps(dict(profile=profile['profile_name'], rows=profile['evidence']['rows'],
