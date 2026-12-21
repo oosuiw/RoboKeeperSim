@@ -22,7 +22,7 @@ def test_early_weighted_rewards_and_change_costs():
     assert score_commands([0, 4, 4, 4, 4, 4, 4], 1, 5)['rewards'] == [0, -2, -1, -.5, -.3, -.2, -.1]
     assert score_commands([0, 4, 5, 5], 1, 5)['reward'] == pytest.approx(-2+10+5-.06)
     assert score_commands([0, 5, 4, 5], 1, 5)['changes'] == 2
-    assert score_commands([0, 5, 4, 5], 1, 5)['change_penalty'] == pytest.approx(.36)
+    assert score_commands([0, 5, 4, 5], 1, 5)['change_penalty'] == pytest.approx(2.36)
     assert change_cost(5, 11, 5) == pytest.approx(4.8)
     assert change_cost(5, 11, 5) > change_cost(5, 4, 5) > change_cost(5, 5, 5)
     assert score_commands([5, 4, 5], 0, 5)['reward'] > score_commands([5, 11, 5], 0, 5)['reward']
@@ -132,7 +132,7 @@ def shoot(trainer, number, empty=False):
 
 def test_onset_latched_until_crossing_including_repeats_and_empty_scans(tmp_path, monkeypatch):
     a = Trainer(tmp_path, True, net=Policy())
-    def scripted(points, hidden):
+    def scripted(points, hidden, interval=.05):
         i = hidden or 0
         logits = torch.full((13,), -30.)
         logits[5] = 0.
@@ -224,3 +224,47 @@ def test_parallel_group_is_one_update_across_old_batch_boundary(tmp_path):
     resumed = Trainer(tmp_path)
     assert resumed.total == 27 and resumed.updates == 1
     resumed.close()
+
+
+def test_early_detector_and_teacher_are_independent(tmp_path):
+    # A policy that never opens its gate still gets physics labels for every
+    # moving scan, and cannot collect PPO credit for a pre-kick guess.
+    from rl.p2 import optimize
+    actor = Trainer(tmp_path, net=Policy(), collect_only=True)
+    with torch.no_grad():
+        actor.net.onset.commit.bias.fill_(-100.)
+    assert not shoot(actor, 0)
+    row, ep = actor.rollouts[0]
+    assert row['outcome'] == 'missing'
+    assert [r['target'] for r in ep] == [-1, 2, 2]
+    assert [r['weight'] for r in ep] == [0., 20., 10.]
+    assert [r['interval'] for r in ep] == pytest.approx([.05, .12, .09])
+    old = actor.net.zone.weight.detach().clone()
+    optimize(actor.net, actor.opt, [ep])
+    assert not torch.equal(old, actor.net.zone.weight)
+    assert actor.net.dynamics.weight.count_nonzero()
+    actor.close()
+
+
+def test_temporal_zone_policy_matches_live_with_irregular_arrivals(tmp_path):
+    actor = Trainer(tmp_path, net=Policy(), collect_only=True)
+    with torch.no_grad():
+        actor.net.dynamics.weight.normal_(0., .1)
+    clouds = [torch.randn(k, 13) for k in (3, 9, 5, 1, 8)]
+    dt = torch.tensor([.05, .042, .057, .1, .052])
+    logits, _, _ = actor.net.sequences([clouds, clouds[:2]], [dt, dt[:2]])
+    hidden = None
+    for i, (cloud, elapsed) in enumerate(zip(clouds, dt)):
+        actual, _, _, hidden = actor.net.step(cloud, hidden, float(elapsed))
+        torch.testing.assert_close(actual, logits[i])
+    torch.testing.assert_close(logits[:2], logits[-2:])
+    actor.close()
+
+
+def test_penalize_departure_and_unnecessary_reversal_but_allow_recovery():
+    loss = score_commands([4, 5, 4], 0, 5)
+    assert loss['departures'] == loss['bad_reversals'] == 1
+    assert loss['change_penalty'] == pytest.approx(3.36)
+    repair = score_commands([5, 4, 5], 0, 5)
+    assert repair['departures'] == 1 and repair['bad_reversals'] == 0
+    assert repair['change_penalty'] == pytest.approx(2.36)

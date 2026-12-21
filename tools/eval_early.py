@@ -3,7 +3,6 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 from statistics import mean, median
 import sys
@@ -11,6 +10,7 @@ import sys
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rk_sim.result_paths import model_dir
 from rl.p2 import Trainer, predict_command, score_commands
 from rl.p2_input import observe
 from tools.train_monitor import VALIDATION_SHOTS
@@ -26,7 +26,8 @@ def _shot(net, rec, frames):
         if (times and t < times[-1]) or t + 1e-9 < frame.t_emit:
             raise ValueError('Scans must arrive in chronological order after publication')
         points, idx = observe(frame, transform, key)
-        zone, hidden = predict_command(net, points, hidden, started)
+        zone, hidden = predict_command(net, points, hidden, started,
+                                       interval=t-times[-1] if times else .05)
         started = started or bool(zone)
         actions.append(int(zone))
         times.append(float(t))
@@ -49,8 +50,15 @@ def _result(rec, actions, times, first):
     def ms(i, start):
         return round((times[i] - float(start)) * 1000, 6) if i is not None else None
 
+    # A kick can precede the first observable moving return. Count both
+    # windows so a false alarm during a long hold cannot hide in a median.
+    pre_motion = len(actions) if first is None else first
+    stationary = sum(t < rec.t_launch for t in times)
     comparable = issued is not None and first is not None
     result.update(actions=actions, first=first, issued=issued, commands=sum(map(bool, actions)),
+                  stationary_scans=stationary, stationary_commands=sum(map(bool, actions[:stationary])),
+                  pre_motion_scans=pre_motion, pre_motion_commands=sum(map(bool, actions[:pre_motion])),
+                  first_four=[z == truth for z in actions[pre_motion:pre_motion+4]],
                   onset_ms=ms(first, rec.t_launch), command_ms=ms(issued, rec.t_launch),
                   latency_ms=ms(issued, times[first]) if comparable else None,
                   delay_scans=max(0, issued - first) if comparable else None,
@@ -73,10 +81,22 @@ def _summary(rows):
     emitted = sum(r['emitted'] for r in rows)
     counts = {k: sum(r['outcome'] == k for r in rows) for k in ('early', 'late', 'wrong', 'missing')}
     on_time = sum(r['first'] is not None and r['first'] == r['issued'] for r in rows)
+    # Per-scan zone accuracy counts silence as a miss. On-time first accuracy
+    # additionally requires that no command was issued before that scan.
+    first_four = []
+    for i in range(4):
+        hits_i = [r['first_four'][i] for r in rows if len(r['first_four']) > i]
+        first_four.append(dict(scan=i+1, correct=sum(hits_i), count=len(hits_i),
+                               accuracy=mean(hits_i) if hits_i else None))
     # Include premature, silent and unobservable shots in the first-scan denominator.
     return dict(shots=n, **counts, correct=correct, accuracy=correct / n,
                 no_onset=sum(r['first'] is None for r in rows), on_time=on_time,
-                timing_accuracy=on_time / n,
+                timing_accuracy=on_time / n, first_four=first_four,
+                stationary_scans=sum(r['stationary_scans'] for r in rows),
+                stationary_commands=sum(r['stationary_commands'] for r in rows),
+                stationary_false_starts=sum(r['stationary_commands'] > 0 for r in rows),
+                pre_motion_scans=sum(r['pre_motion_scans'] for r in rows),
+                pre_motion_commands=sum(r['pre_motion_commands'] for r in rows),
                 scan_correct=hits, scan_count=scans, scan_accuracy=hits / scans if scans else None,
                 emitted=emitted, command_rate=emitted / scans if scans else None,
                 changes=changes, changes_per_shot=changes / n,
@@ -106,6 +126,7 @@ def evaluate(net, records):
 # held-out result is never appended to validation.jsonl or used to pick weights.
 HOLDOUT_SHOTS = 1000
 HOLDOUT_SEED = 2_100_092_001
+STATIONARY_SEED = 2_100_092_002
 
 
 def prepare_validation(seq, seed, shots, protocol=None):
@@ -116,8 +137,25 @@ def prepare_validation(seq, seed, shots, protocol=None):
     if shots < 1:
         raise ValueError('Positive shot count required')
     protocol = protocol or ('balanced' if shots == VALIDATION_SHOTS else 'random')
-    if protocol not in ('balanced', 'random', 'heldout'):
+    if protocol not in ('balanced', 'random', 'heldout', 'stationary'):
         raise ValueError('Unknown evaluation protocol')
+    # Keep routine validation bounded. Exercise long holds separately with
+    # an independent seed and no policy reset between feint and real kick.
+    shot = dict(seq.c['shot'], long_hold_rate=0.)
+    seq.c = dict(seq.c, shot=shot)
+    if protocol == 'stationary':
+        if seq.timing_rng is None:
+            raise ValueError('Stationary evaluation requires randomized kick timing')
+        original_plan = seq.plan_shot
+        def stationary_plan():
+            solo = bool(seq.n_done % 2)
+            shot.update(hold=30., kicker=True, solo_rate=float(solo), feint_rate=1.)
+            plan = original_plan()
+            if plan is not None:
+                plan.update(stationary_case='solo' if solo else 'feint', placed_at=seq.e.t)
+            return plan
+        seq.plan_shot = stationary_plan
+        return protocol
     if protocol == 'heldout':
         seq.rng = np.random.default_rng([seed, 0x484F4C44])
     if protocol != 'balanced':
@@ -139,16 +177,15 @@ def prepare_validation(seq, seed, shots, protocol=None):
     rng.shuffle(slots)
 
     def plan():
-        zone, sparse = slots[seq.n_done]
+        zone, edge = slots[seq.n_done]
         for _ in range(32):
-            # In the standard ±10 cm launch range, the negative edge crosses
-            # a LiDAR 1 firing just after kick. Stratify the starting offset,
-            # then measure actual one-point coverage independently of policy.
+            # Stratify starting offsets. Randomized contact phase means a
+            # position near the edge no longer guarantees a one-point onset.
             for _ in range(128):
                 planner.rng = np.random.default_rng(rng.integers(2**63))
                 state = planner.rng.bit_generator.state
                 _, y0 = planner.rng.uniform(-1., 1., 2)
-                if (y0 < -.65) == sparse:
+                if (y0 < -.65) == edge:
                     break
             else:
                 raise RuntimeError('Could not sample a launch position')
@@ -179,6 +216,12 @@ def live_row(trainer, rec):
                onset_acquired_ms=first.get('acquired_ms'),
                launch_y=rec.plan['pos'][1], speed=rec.plan['speed'],
                spin_type=rec.plan['spin_type'], cross=rec.plan['cross'])
+    if 'stationary_case' in rec.plan:
+        case = rec.plan['stationary_case']
+        duration = rec.t_launch - rec.plan['placed_at']
+        if duration < 30. or ('kicker' in rec.plan) != (case == 'feint'):
+            raise RuntimeError('Stationary scenario did not match the requested hold or kicker')
+        row.update(stationary_case=case, stationary_seconds=round(duration, 6))
     return row
 
 
@@ -189,8 +232,6 @@ def live_summary(rows, seed, protocol):
     if protocol == 'balanced':
         if any(n * 12 != len(rows) for n in counts):
             raise ValueError('Validation set has unequal GT zone counts')
-        if len(rows) >= VALIDATION_SHOTS and not sparse:
-            raise ValueError('Validation set contains no one-point onsets')
     acquired = [r['onset_acquired_ms'] for r in rows if r.get('onset_acquired_ms') is not None]
     sparse_times = [r['onset_acquired_ms'] for r in rows
                     if r['onset_points'] == 1 and r.get('onset_acquired_ms') is not None]
@@ -202,11 +243,16 @@ def live_summary(rows, seed, protocol):
                  sparse_late=sum(r['outcome'] == 'late' for r in sparse),
                  stable_correct=sum(r['learned']['first_correct'] and r['learned']['changes'] == 0
                                     for r in rows))
+    if protocol == 'stationary':
+        stats['cases'] = [dict(case=r['stationary_case'], seconds=r['stationary_seconds'],
+                               **{k: r['learned'][k] for k in (
+                                   'stationary_scans', 'stationary_commands', 'pre_motion_commands',
+                                   'onset_ms', 'command_ms', 'latency_ms', 'outcome')}) for r in rows]
     return stats
 
 
 @torch.inference_mode()
-def evaluate_live(trainer, seed, shots=VALIDATION_SHOTS, stop=lambda: False, *, protocol=None):
+def evaluate_live(trainer, seed, shots=VALIDATION_SHOTS, stop=lambda: False, *, protocol=None, window_delivery=False):
     """Regenerate each LiDAR sweep after applying prior commands from this policy."""
     import numpy as np
     from rl.p2 import condition
@@ -215,6 +261,8 @@ def evaluate_live(trainer, seed, shots=VALIDATION_SHOTS, stop=lambda: False, *, 
     if not trainer.evaluate or trainer.count:
         raise ValueError('Live evaluation requires a fresh frozen evaluator')
     c = condition(seed)
+    if window_delivery:
+        c['sensor']['window_delivery'] = True
     engine = make_engine(c, seed=seed)
     rows = []
     try:
@@ -240,7 +288,7 @@ def evaluate_live(trainer, seed, shots=VALIDATION_SHOTS, stop=lambda: False, *, 
     finally:
         engine.destroy()
     return dict(summary={'learned': live_summary(rows, seed, protocol)}, shots=rows,
-                simulated_motor=True, seed=seed, trained_shots=trainer.total)
+                simulated_motor=True, seed=seed, trained_shots=trainer.total, window_delivery=window_delivery)
 
 
 def _write_report(path, report):
@@ -278,25 +326,34 @@ def evaluate_holdout(root, *, stop=lambda: False, out=None):
 
 
 def main():
-    root = Path(os.environ.get('RKSIM_RESULTS') or Path.home() / 'RoboKeeperSim_results')
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--model-dir', type=Path, default=root / 'continuous_v5')
+    parser.add_argument('--model-dir', type=Path, default=model_dir())
     parser.add_argument('--seed', type=int)
     parser.add_argument('--shots', type=int)
-    parser.add_argument('--heldout', action='store_true', help='Evaluate best.pt on 1000 independent random shots')
+    parser.add_argument('--window-delivery', action='store_true',
+                        help='Local simulation only: deliver after the final valid Airy beam')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--stationary', action='store_true',
+                       help='Hold for 30 seconds, alternating feint and no kicker before launch (default 2 shots)')
+    modes.add_argument('--heldout', action='store_true', help='Evaluate best.pt on 1000 independent random shots')
     parser.add_argument('--out', type=Path, help='Save summary and per-shot commands as JSON')
     args = parser.parse_args()
     if args.heldout:
+        if args.window_delivery:
+            parser.error('The fixed holdout uses measured driver timing')
         if args.shots is not None or args.seed is not None:
             parser.error('--heldout uses a separate fixed seed and 1000 random shots')
         result = evaluate_holdout(args.model_dir, out=args.out)
     else:
-        shots = VALIDATION_SHOTS if args.shots is None else args.shots
+        protocol = 'stationary' if args.stationary else None
+        shots = args.shots if args.shots is not None else (2 if args.stationary else VALIDATION_SHOTS)
+        seed = args.seed if args.seed is not None else (STATIONARY_SEED if args.stationary else 91001)
         if shots <= 0:
             parser.error('--shots must be positive')
         trainer = Trainer(args.model_dir, evaluate=True, write_log=False)
         try:
-            result = evaluate_live(trainer, 91001 if args.seed is None else args.seed, shots)
+            options = {'window_delivery': True} if args.window_delivery else {}
+            result = evaluate_live(trainer, seed, shots, protocol=protocol, **options)
         finally:
             trainer.close()
         if args.out:

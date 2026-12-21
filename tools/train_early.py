@@ -14,14 +14,15 @@ import time
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rk_sim.result_paths import model_dir
 from rl.p2 import BATCH, Trainer, condition
-from tools.train_monitor import comparable, history, plateau, INTERVAL, VALIDATION_SHOTS, PATIENCE, MIN_SHOTS
+from tools.train_monitor import comparable, history, improved, plateau, INTERVAL, VALIDATION_SHOTS, PATIENCE, MIN_SHOTS
 from tools.rollouts import Collectors, batch_size, candidates, capacity, gpu_fault, resource_failure
 from tools.training_gpu import training_gpu
 from rk_sim.runner import ShotSequencer, make_engine
 
 VALIDATION_SEED = 91001
-REWARD_VERSION = 5
+REWARD_VERSION = 7
 
 
 def checkpoint_hash(path):
@@ -69,6 +70,10 @@ def summary(root, stats, stop_at):
         if 'sparse_shots' in v:
             lines.extend(['', f"최근 검증 정시 발행 {v['on_time']}/{v['shots']} · 처음부터 끝까지 정답 유지 {v['stable_correct']}/{v['shots']}",
                           f"한 점 관측 {v['sparse_shots']}슛 중 정시 {v['sparse_on_time']} · 첫 정답 {v['sparse_correct']} · 지연 {v['sparse_late']}"])
+        if 'first_four' in v:
+            first = ' · '.join(f"{x['scan']}번째 {x['correct']}/{x['count']}" for x in v['first_four'])
+            lines.extend([f"킥 전 지령 {v['stationary_commands']}회 / 정지 {v['stationary_scans']}스캔",
+                          f"움직임 관측 후 구역 정답  {first}"])
     if stats['state'] == 'converged' and (root/'holdout.json').exists():
         h = json.loads((root/'holdout.json').read_text())
         if h.get('checkpoint_sha256') == checkpoint_hash(root/'best.pt'):
@@ -78,7 +83,8 @@ def summary(root, stats, stop_at):
     lines.extend(['', '첫 움직임은 ROI 안에 킥 이후 공 점이 들어온 첫 스캔입니다. 이때 처음 발행한 구역이 맞아야 첫 정답입니다.',
                   '스캔 정답률과 발행률은 첫 움직임부터 골라인 통과 전까지의 모든 스캔을 기준으로 합니다.',
                   '첫 명령 시간은 중앙값입니다. 첫 움직임보다 먼저 명령하면 음수입니다. 미발행은 시간과 구역 오차 평균에서 제외합니다.',
-                  '최고 모델은 고정 검증의 첫 정답률을 우선하고 동률이면 평균 보상을 비교합니다.'])
+                  '최고 모델은 첫 정답 수에서 조기·미발행은 건당 2점, 지연은 1점을 뺀 점수로 고릅니다.',
+                  '동점이면 조기가 적고, 정시 발행이 많고, 평균 보상이 높은 순입니다. 정시 발행이 전혀 없으면 제외합니다.'])
     tmp = root/'summary.tmp'
     tmp.write_text('\n'.join(lines) + '\n')
     os.replace(tmp, root/'summary.md')
@@ -111,9 +117,8 @@ def store_validation(trainer, stats, rows=None):
     if not (root/'initial.json').exists() or not comparable(json.loads((root/'initial.json').read_text()), stats):
         write_json(root/'initial.json', stats)
     best = root/'best.json'
-    previous = json.loads(best.read_text()) if best.exists() else None
-    if not comparable(previous, stats) or not (root/'best.pt').exists() or (
-            (stats['accuracy'], stats['mean_reward']) > (previous['accuracy'], previous['mean_reward'])):
+    previous = json.loads(best.read_text()) if best.exists() and (root/'best.pt').exists() else None
+    if improved(stats, previous):
         shutil.copyfile(src, root/'best.tmp')
         os.replace(root/'best.tmp', root/'best.pt')
         write_json(best, stats)
@@ -260,7 +265,6 @@ def run(root, *, stop_at=None, shots=None, validation_shots=0, interval=INTERVAL
                 print(f'시작 모델의 동일한 {validation_shots}슛 검증을 확인했습니다.', flush=True)
             else:
                 check()
-        c = condition(trainer.seed)
         rng = np.random.default_rng(trainer.seed)
         while not due() and (shots is None or trainer.count < shots) and not convergence.get('converged'):
             if pool:
@@ -281,6 +285,8 @@ def run(root, *, stop_at=None, shots=None, validation_shots=0, interval=INTERVAL
                     continue
             else:
                 if engine is None:
+                    # Resume with a new timing stream after each validation.
+                    c = condition(trainer.seed + trainer.count)
                     engine = make_engine(c, seed=trainer.seed + trainer.count)
                     seq = ShotSequencer(engine, c, rng, log=lambda _: None, prediction_only=True)
                     seq.n_done = trainer.count
@@ -343,7 +349,7 @@ if __name__ == '__main__':
         parser.error('Invalid worker count or convergence settings')
     if args.interval <= 0 or args.validation_shots < 0 or (args.shots is not None and args.shots <= 0):
         parser.error('Invalid shot or validation count')
-    root = Path(os.environ.get('RKSIM_RESULTS') or Path.home() / 'RoboKeeperSim_results') / 'continuous_v5'
+    root = model_dir()
     with training_gpu(args.workers) as workers:
         run(root, stop_at=args.until.timestamp() if args.until else None, shots=args.shots,
             validation_shots=args.validation_shots, interval=args.interval, workers=workers,

@@ -1,4 +1,4 @@
-"""Read-only terminal view and validation plateau rule for continuous PPO."""
+"""Shared PPO / QR-SAC terminal view and the continuous PPO plateau rule."""
 import json
 import os
 import re
@@ -39,6 +39,27 @@ def comparable(a, b):
                         for key in ('shots', 'seed', 'protocol', 'reward_version')))
 
 
+def timing_rank(row):
+    """Compare like-sized checks in shot counts, independently of PPO reward."""
+    early, missed = row.get('early', 0), row.get('missing', 0)
+    on_time = row.get('on_time', row['shots'] - early - row.get('late', 0) - missed)
+    if on_time <= 0 or row.get('emitted', 1) <= 0:
+        return None
+    # Each timing error cancels one extra first hit. Starting a motor before
+    # motion or never commanding it costs one more. Break ties on timing.
+    return row['correct'] - (row['shots'] - on_time) - early - missed, -early, on_time
+
+
+def improved(row, best, reward_margin=0.):
+    """Never promote silence, even when validating the first checkpoint."""
+    rank = timing_rank(row)
+    if rank is None:
+        return False
+    previous = timing_rank(best) if comparable(row, best) else None
+    return (previous is None or rank > previous or
+            (rank == previous and row['mean_reward'] > best['mean_reward'] + reward_margin))
+
+
 def plateau(rows, patience=PATIENCE, minimum=MIN_SHOTS):
     """Only distinct, equally sized fixed-seed motor validations count."""
     if not rows:
@@ -47,20 +68,25 @@ def plateau(rows, patience=PATIENCE, minimum=MIN_SHOTS):
     for r in rows:
         if comparable(r, rows[-1]):
             data[r['trained_shots']] = r
-    best_hits = best_reward = -float('inf')
+    best = None
     stale = 0
     for r in data.values():
-        improved = r['correct'] > best_hits or r['mean_reward'] > best_reward + .25
-        if improved:
-            best_hits = max(best_hits, r['correct'])
-            best_reward = max(best_reward, r['mean_reward'])
-        stale = 0 if improved else stale + 1
+        if improved(r, best, reward_margin=.25):
+            best, stale = r, 0
+        else:
+            stale += 1
     window = list(data.values())[-patience:]
     half = patience // 2
-    def shift(key):
-        return abs(mean(r[key] for r in window[:half]) - mean(r[key] for r in window[half:]))
-    stable = (len(window) == patience and shift('correct') <= 1 and shift('mean_reward') <= 1.
-              and all(r.get('emitted', 1) > 0 for r in window))
+
+    def shift(values):
+        return abs(mean(values[:half]) - mean(values[half:]))
+
+    ranks = [timing_rank(r) for r in window]
+    stable = (len(window) == patience and None not in ranks
+              and shift([r['correct'] for r in window]) <= 1
+              and shift([r['mean_reward'] for r in window]) <= 1.
+              and shift([rank[1] for rank in ranks]) <= 1  # early
+              and shift([rank[2] for rank in ranks]) <= 1)  # on time
     return dict(stale=stale, patience=patience, minimum=minimum, stable=stable,
                 converged=bool(stable and stale >= patience and rows[-1]['trained_shots'] >= minimum))
 
@@ -170,35 +196,54 @@ def render(root, width=84, height=26, *, color=False, metric='reward'):
     def paint(s, style):
         return f'\033[{style}m{s}\033[0m' if color and s else s
 
-    stats = read('progress.json')
-    rows = _tail(root/'training.jsonl', 420)
-    checks = [v for v in _tail(root/'validation.jsonl', 128) if v.get('simulated_motor')]
+    config = read('config.json')
+    if config.get('source') == 'live_gpu_simulator':
+        from tools.watch_p3 import adapt
+        stats, rows, checks, best = adapt(config, read('status.json'),
+            _tail(root/'shots.jsonl', 420), _tail(root/'progress.jsonl', None), read('validation.json'))
+    else:
+        stats = read('progress.json')
+        rows = _tail(root/'training.jsonl', 420)
+        checks = [v for v in _tail(root/'validation.jsonl', 128) if v.get('simulated_motor')]
+        best = read('best.json')
     # Like the plateau rule, use the last evaluation at each checkpoint.
     if checks:
         by_shot = {r['trained_shots']: r for r in checks if comparable(r, checks[-1])}
         checks = [by_shot[n] for n in sorted(by_shot)]
-    best = read('best.json')
     recent = rows[-100:]
     state = stats.get('state', 'waiting')
     if state in ('holdout', 'starting', 'training', 'validating', 'tuning', 'resizing') and stats.get('pid') and not Path('/proc', str(stats['pid'])).exists():
         state = 'inactive'
-    names = dict(holdout='독립 평가 중', starting='준비', tuning='병렬 성능 측정 중', resizing='병렬 축소 중', training='학습 중',
+    names = dict(stalled='장기 미개선 종료', holdout='독립 평가 중', starting='준비', tuning='병렬 성능 측정 중', resizing='병렬 축소 중', training='학습 중',
                  validating='검증 중', stopped='정지', converged='검증 정체로 종료', error='오류', inactive='실행 종료', waiting='대기')
     status_color = GREEN if state=='training' else RED if state=='error' else GOLD
     status = paint('● '+names.get(state, state), status_color)
-    if state in ('validating', 'holdout'):
+    if state in ('validating', 'holdout') and 'checking' not in stats:
         p = read('holdout_progress.json' if state == 'holdout' else 'validation_progress.json')
         status += f"  {p.get('done',0)}/{p.get('shots','—')}슛"
+    if 'checking' in stats:
+        done, count = stats['checking']
+        status += f'  ·  검증 {done}/{count}슛'
     margin = 2 if width>=90 else 1
     w = max(1, min(width-2*margin, 172))
     wide = w >= 91
-    title = paint('RoboKeeperSim', BOLD) + '  ' + paint('PPO', CYAN)
+    algorithm = stats.get('algorithm', 'PPO')
+    title = paint('RoboKeeperSim', BOLD) + '  ' + paint(algorithm, CYAN)
     stamp = stats.get('time','').split('T')[-1][:8]
     rule = paint('─'*w, MUTED)
     total = stats.get('shots',0)
     workers = stats.get('workers',1)
     info = f"누적 {total:,}슛   이번 실행 +{stats.get('count',0):,}슛   갱신 {stats.get('updates',0):,}회"
-    config = f"병렬 {workers}개   PPO 배치 {stats.get('batch_size',8)}슛"
+    config = f"병렬 {workers}개   {algorithm} 배치 {stats.get('batch_size',8)}슛"
+    if algorithm == 'QR-SAC':
+        info = f"신규 {total:,}슛   갱신 {stats['updates']:,}회"
+        if stats.get('rate') and w >= 86:
+            info += f"   {stats['rate']:.3f} 슛/초"
+        activity = '측정' if state == 'tuning' else '학습'
+        validation = ' + 검증 1개' if 'checking' in stats else ''
+        config = f"{activity} {workers}개{validation}   QR-SAC 배치 {stats['batch_size']}슛"
+        if state == 'training' and stats.get('collected'):
+            config = config.replace('배치 ', f"수집 {stats['collected']}/")
     if w < 68:
         info = f"누적 {total:,}슛   갱신 {stats.get('updates',0):,}회"
     lines = [between(title+'    '+status, paint('기록 '+stamp, MUTED) if stamp else '', w),
@@ -263,8 +308,34 @@ def render(root, width=84, height=26, *, color=False, metric='reward'):
     else:
         lines.append('고정 검증 데이터 대기 중')
 
+    if algorithm == 'QR-SAC' and height >= 20 and recent:
+        text = f"최근 {len(recent)}슛   헛발질 조기 반응 {stats['false_feints']}/{stats['feints']}건"
+        if checks and w >= 70:
+            text += f"   검증 정시 {last['on_time']}/{last['shots']}   지연 {last['late']}   조기 {last['early']}"
+        lines.append(paint(text, MUTED))
+    if stats.get('joint') and height >= 21 and recent:
+        direction = stats['direction_mean']
+        value = '대기' if direction is None else f'{direction:+.2f}'
+        gate = f"감지 {total:,}슛 · 갱신 {stats['gate_updates']:,}회 · 보상 {stats['gate_mean']:+.2f}"
+        zone = f"방향 {stats['direction_shots']:,}슛 · 갱신 {stats['direction_updates']:,}회 · 보상 {value}"
+        if cells(gate+zone)+3 > w:
+            gate, zone = f"감지 {total:,}슛 · {stats['gate_mean']:+.2f}", f"방향 {stats['direction_shots']:,}슛 · {value}"
+        lines.append(between(paint(gate,GOLD),paint(zone,CYAN),w))
+    if stats.get('joint') and height >= 24:
+        safety = f"최근 {len(recent)}슛   발행 전 취소 {stats['rejected']}회   발행 후 복귀 {stats['revoked']}회"
+        if 'quiet_progress' in stats:
+            done, count = stats['quiet_progress']
+            safety += f"   무지령 검증 {done}/{count}"
+        elif checks and last.get('quiet_trials'):
+            wait = '실패' if last['long_wait_failures'] else '통과'
+            safety += f"   무지령 검증 오인 {last['quiet_failures']}/{last['quiet_trials']}   30초 대기 후 슛 {wait}"
+        lines.append(paint(safety, MUTED))
     if checks and height >= 23 and 'sparse_shots' in last:
-        timing = f"첫 발행 정시 {last['on_time']}/{last['shots']}   한 점 정시 {last['sparse_on_time']}/{last['sparse_shots']}"
+        timing = f"첫 발행 정시 {last['on_time']}/{last['shots']}"
+        if last['sparse_shots']:
+            timing += f"   한 점 정시 {last['sparse_on_time']}/{last['sparse_shots']}"
+        if 'stationary_commands' in last and (w >= 96 or not last['sparse_shots']):
+            timing += f"   킥 전 지령 {last['stationary_commands']}회"
         if w >= 75:
             timing += f"   조기 {last['early']} · 지연 {last['late']} · 미발행 {last['missing']}"
         lines.append(paint(timing, MUTED))
@@ -283,19 +354,32 @@ def render(root, width=84, height=26, *, color=False, metric='reward'):
     if rates and (height>=21 or state=='tuning'):
         peak = max(rates, key=rates.get)
         speed = f'초기 측정 최고 {peak}개 환경  {rates[peak]:.3f} 슛/초'
+        if algorithm == 'QR-SAC':
+            speed = f'측정 최고 {peak}개  {rates[peak]:.3f} 슛/초'
         footer.append(paint(between(speed, f"환경 한도 {stats.get('worker_limit',workers)}개   병렬 축소 {stats.get('reductions',0)}회",w),MUTED))
-    reward = metric == 'reward'
-    keys = paint('[1] 보상', CYAN if reward else MUTED)+'   '+paint('[2] 첫 정답률', MUTED if reward else CYAN)
-    footer += [rule, between(keys, 'q 닫기  ·  백그라운드 학습 유지' if w<78 else 'q 또는 Ctrl+C  화면 닫기  ·  백그라운드 학습 유지', w)]
+    options = [('reward', '보상'), ('accuracy', '첫 정답률')]
+    if stats.get('joint'):
+        options += [('onset_reward', '감지'), ('direction_reward', '방향')]
+    if metric not in dict(options):
+        metric = 'reward'
+    reward = metric != 'accuracy'
+    keys = '  '.join(paint(f'[{i}] {title}', CYAN if metric == name else MUTED)
+                     for i, (name, title) in enumerate(options, 1))
+    hint = 'q 또는 Ctrl+C  화면 닫기  ·  백그라운드 학습 유지'
+    if cells(keys + hint) + 2 > w:
+        hint = 'q 닫기  ·  학습 유지' if w >= 66 else 'q 닫기'
+    footer += [rule, between(keys, hint, w)]
     window = 32 if reward else 100
-    key = 'reward' if reward else 'first_correct'
-    values = [float(r[key])*(1 if reward else 100) for r in rows]
-    series = []
-    for i in range(max(0,len(rows)-320),len(rows)):
-        v = mean(values[max(0,i+1-window):i+1])
-        series.append((rows[i].get('total',i+1),v))
-    fixed = [(r['trained_shots'],r['mean_reward'] if reward else 100*r['correct']/r['shots']) for r in checks]
-    label = '평균 보상' if reward else '첫 정답률'
+    key = 'first_correct' if not reward else metric
+    values = [(r.get('total',i+1),float(r[key])*(1 if reward else 100))
+              for i,r in enumerate(rows) if r.get(key) is not None]
+    series = [(values[i][0], mean(v for _,v in values[max(0,i+1-window):i+1]))
+              for i in range(max(0, len(values)-320), len(values))]
+    field = 'mean_reward' if metric == 'reward' else metric
+    fixed = [(r['trained_shots'], r[field] if reward else 100*r['correct']/r['shots'])
+             for r in checks if not reward or r.get(field) is not None]
+    label = dict(reward='평균 보상', accuracy='첫 정답률', onset_reward='감지 보상',
+                 direction_reward='방향 보상')[metric]
     side = w>=76 or (height<24 and w>=62)
     gap = 5
     cw = (w-gap)//2 if side else w
@@ -316,7 +400,7 @@ def render(root, width=84, height=26, *, color=False, metric='reward'):
             value = value.removeprefix(label+' ')
         return [between(paint(heading,style),paint(value,BOLD),cw)] + chart(data,cw,h,paint,style,not reward)
     if h>=3:
-        left = panel(series, f'학습  ·  {min(len(rows),window) or window}슛 이동평균',CYAN)
+        left = panel(series, f'학습  ·  {min(len(values),window) or window}슛 이동평균',CYAN)
         right = panel(fixed,'고정 검증',GOLD)
         if side:
             lines.extend(fit(a,cw)+' '*gap+b for a,b in zip(left,right))
@@ -329,7 +413,9 @@ def render(root, width=84, height=26, *, color=False, metric='reward'):
 
 
 def main():
-    root = Path(os.environ.get('RKSIM_RESULTS') or Path.home()/'RoboKeeperSim_results')/'continuous_v5'
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from rk_sim.result_paths import model_dir
+    root = Path(sys.argv[sys.argv.index('--p3') + 1]) if '--p3' in sys.argv else model_dir()
     interactive = sys.stdout.isatty() and '--once' not in sys.argv and os.environ.get('TERM')!='dumb'
     if not interactive:
         print(render(root, *shutil.get_terminal_size((100,28))))
@@ -357,8 +443,8 @@ def main():
                 key = os.read(fd,1)
                 if key in (b'q',b'Q',b''):
                     break
-                if key in (b'1',b'2'):
-                    metric = 'reward' if key==b'1' else 'accuracy'
+                if key in (b'1', b'2', b'3', b'4'):
+                    metric = ('reward', 'accuracy', 'onset_reward', 'direction_reward')[int(key)-1]
     except KeyboardInterrupt:
         pass
     finally:

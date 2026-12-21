@@ -21,9 +21,10 @@ def shot(times, *, label=6):
 
 
 def replay(monkeypatch, actions, records):
-    def scripted(net, points, hidden, started):
+    def scripted(net, points, hidden, started, *, interval):
         assert not net.training and not torch.is_grad_enabled()
         index = 0 if hidden is None else hidden
+        assert interval == pytest.approx(.05) if not index else interval >= 0
         assert started == any(actions[:index])
         return actions[index], index + 1
 
@@ -226,7 +227,7 @@ def test_balanced_uses_actual_crossing_and_stratifies_launch_edge(monkeypatch):
             rows.append((z, plan['pos'][1], plan['speed'], plan['h']))
             seq.rng.random(4)  # simulate kicker selection
         assert len(calls) == 121
-        assert seq.c['shot'] == original
+        assert seq.c['shot'] == dict(original, long_hold_rate=0.)
         assert Counter(r[0] for r in rows) == {z: 10 for z in range(1, 13)}
         assert Counter(r[0] for r in rows if r[1] < -.065) == {z: 2 for z in range(1, 13)}
         return rows
@@ -267,9 +268,9 @@ def test_live_diagnostics_measure_actual_sparse_onset_and_status():
     assert stats['zone_counts'][4] == 3
     with pytest.raises(ValueError, match='unequal'):
         eval_early.live_summary(rows, 42, 'balanced')
-    with pytest.raises(ValueError, match='one-point'):
-        eval_early.live_summary([dict(rows[0], truth=i % 12 + 1, onset_points=3) for i in range(120)],
-                                42, 'balanced')
+    dense = eval_early.live_summary(
+        [dict(rows[0], truth=i % 12 + 1, onset_points=3) for i in range(120)], 42, 'balanced')
+    assert dense['sparse_shots'] == 0 and dense['sparse_acquired_ms'] is None
 
 
 def test_heldout_is_read_only_and_only_publishes_complete_report(monkeypatch, tmp_path):
@@ -302,3 +303,62 @@ def test_heldout_is_read_only_and_only_publishes_complete_report(monkeypatch, tm
     assert json.loads((tmp_path / 'holdout_progress.json').read_text())['shots'] == 1000
     assert (tmp_path / 'validation.jsonl').read_text() == 'unchanged'
     assert best.read_bytes() == b'best' and events == ['close', 'close']
+
+
+def test_stationary_schedule_alternates_feint_and_solo_without_mutating_training():
+    seq = _planner(eval_early.STATIONARY_SEED)
+    original = seq.c
+    seq.plan_shot = lambda: {}
+    seq.e.t = .2
+    assert eval_early.prepare_validation(seq, 3, 2, 'stationary') == 'stationary'
+    for i, case in enumerate(('feint', 'solo', 'feint')):
+        seq.n_done = i
+        plan = seq.plan_shot()
+        assert plan == dict(stationary_case=case, placed_at=.2)
+        config = seq.c['shot']
+        assert config['hold'] == 30. and config['long_hold_rate'] == 0.
+        assert config['solo_rate'] == float(i % 2) and config['feint_rate'] == 1.
+    assert original['shot']['hold'] < 30. and original['shot']['long_hold_rate'] > 0.
+
+
+def test_stationary_splits_pre_kick_and_unobservable_scans_and_counts_silence():
+    rec = NS(id=0, gt_zone=7, t_launch=30., plan=dict(
+        pos=[8.5, 0., .11], speed=18., spin_type='curve', cross=[0., .3, 1.2],
+        stationary_case='feint', placed_at=0., kicker={}))
+    times = [i/20 for i in range(600)] + [30.01, 30.06, 30.11, 30.16, 30.21]
+    actions = [0]*599 + [6, 6, 7, 6, 7, 7]
+    trainer = NS(last_sequence=(actions, times, 601), recent=[dict(scans=[dict(kept=4)]*5)])
+    early = eval_early.live_row(trainer, rec)
+    trainer.last_sequence = ([0]*602 + [7, 7, 7], times, 601)
+    late = eval_early.live_row(trainer, rec)
+    stats = eval_early.live_summary([early, late], 42, 'stationary')
+    assert stats['stationary_scans'] == 1200 and stats['stationary_commands'] == 1
+    assert stats['stationary_false_starts'] == 1
+    assert stats['pre_motion_scans'] == 1202 and stats['pre_motion_commands'] == 2
+    assert stats['early'] == stats['late'] == 1 and stats['correct'] == 0
+    assert [r['accuracy'] for r in stats['first_four']] == [.5, .5, 1., 1.]
+    assert stats['cases'][1]['latency_ms'] == 50. and stats['cases'][1]['seconds'] == 30.
+    del rec.plan['kicker']
+    with pytest.raises(RuntimeError, match='kicker'):
+        eval_early.live_row(trainer, rec)
+
+
+def test_stationary_cli_is_read_only_and_uses_independent_defaults(tmp_path, monkeypatch):
+    import sys
+    calls = []
+    def evaluate(trainer, seed, shots, *, protocol):
+        calls.append((seed, shots, protocol))
+        return dict(summary={}, shots=[])
+    def trainer(path, *, evaluate, write_log):
+        assert evaluate and not write_log and path == tmp_path/'continuous_v7'
+        return NS(close=lambda: None)
+    monkeypatch.setenv('RKSIM_RESULTS', str(tmp_path))
+    monkeypatch.setattr(eval_early, 'Trainer', trainer)
+    monkeypatch.setattr(eval_early, 'evaluate_live', evaluate)
+    monkeypatch.setattr(sys, 'argv', ['eval_early.py', '--stationary'])
+    eval_early.main()
+    assert calls == [(eval_early.STATIONARY_SEED, 2, 'stationary')]
+    assert not list(tmp_path.iterdir())
+    monkeypatch.setattr(sys, 'argv', ['eval_early.py', '--stationary', '--heldout'])
+    with pytest.raises(SystemExit):
+        eval_early.main()

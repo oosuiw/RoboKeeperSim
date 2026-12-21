@@ -72,3 +72,20 @@ def test_monitor_separates_sparse_timing_and_independent_progress(run):
     (run/'holdout_progress.json').write_text('{"done": 111, "shots": 1000}')
     screen = render(run, 110, 30)
     assert '독립 평가 중' in screen and '111/1000슛' in screen and '3/24슛' not in screen
+
+
+def test_plateau_tracks_timing_and_tolerates_isolated_delays():
+    from tools.train_monitor import plateau
+    base = dict(simulated_motor=True, shots=120, correct=40, mean_reward=12.,
+                seed=91001, protocol='balanced', reward_version=6, emitted=830)
+    rows = [dict(base, trained_shots=i*512, early=0, late=i%2, on_time=120-i%2)
+            for i in range(9)]
+    assert plateau(rows)['converged']
+    # A one-off first hit with more timing errors must not reset patience.
+    assert plateau(rows[:-1]+[dict(rows[-1], correct=41, late=1, on_time=119)])['stale'] == 8
+    # Less delay is real progress even when reward and first hits are flat.
+    delayed = [dict(r, late=3, on_time=117) for r in rows]
+    assert plateau(delayed[:-1]+[rows[-1]])['stale'] == 0
+    for changes in (dict(early=4, on_time=116), dict(late=8, on_time=112),
+                    dict(missing=120, on_time=0, emitted=0)):
+        assert not plateau(rows[:5]+[dict(r, **changes) for r in rows[5:]])['stable']

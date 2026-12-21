@@ -11,6 +11,7 @@ import torch
 from torch.nn import functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rk_sim.result_paths import model_dir, previous_warm
 from rl.p2 import Policy
 from rl.p2_input import geometry_id, observe
 
@@ -111,8 +112,8 @@ def motion_episode(rec, frames):
     return episode
 
 
-def fit_continuous(episodes, source, output, provenance):
-    """Export a v5 warm start without carrying over optimizer or validation state."""
+def fit_continuous(episodes, source, output, provenance, *, prior=None):
+    """Export a v7 warm start without carrying over optimizer or validation state."""
     from rl.p2 import Trainer, VERSION, calibrate_onset
 
     source, output = Path(source), Path(output)
@@ -123,6 +124,21 @@ def fit_continuous(episodes, source, output, provenance):
         shutil.copyfile(source, warm)
         trainer = Trainer(d)
         try:
+            if prior is not None:
+                from rl.motion import MotionMixture
+                with tempfile.TemporaryDirectory() as other:
+                    previous = Trainer(other, evaluate=True, checkpoint=prior, write_log=False)
+                    old = previous.net.onset
+                    previous.close()
+                # Both heads consume the same frozen encoder and recurrent state.
+                for key, value in old.state_dict().items():
+                    if not key.startswith('motion.') and not torch.equal(
+                            value, trainer.net.onset.state_dict()[key]):
+                        raise ValueError('Onset heads need the same point encoder and GRU')
+                if hasattr(old.motion, 'mixture'):
+                    raise ValueError('Use a single onset head for the reference')
+                trainer.net.onset.motion.mixture = MotionMixture(old.motion)
+                provenance = dict(provenance, prior_sha256=hashlib.sha256(Path(prior).read_bytes()).hexdigest())
             episodes = list(episodes)
             loss = calibrate_onset(trainer.net, episodes)
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -138,12 +154,12 @@ def fit_continuous(episodes, source, output, provenance):
 
 
 if __name__ == '__main__':
-    from rl.warm_data import samples
+    from rl.scan_data import samples
 
-    results = Path.home() / 'RoboKeeperSim_results'
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source', type=Path, default=results / 'continuous/best.pt')
-    parser.add_argument('--out', type=Path, default=results / 'continuous_v5/warm.pt')
+    parser.add_argument('--source', type=Path, default=previous_warm())
+    parser.add_argument('--prior', type=Path, help='Use an additional compatible frozen point onset head')
+    parser.add_argument('--out', type=Path, default=model_dir() / 'warm.pt')
     parser.add_argument('--seed', type=int, default=31001)
     parser.add_argument('--shots', type=int, default=120)
     args = parser.parse_args()
@@ -153,5 +169,5 @@ if __name__ == '__main__':
         fit(records, args.source, args.out, provenance)
     else:
         loss = fit_continuous((motion_episode(*record) for record in records),
-                              args.source, args.out, provenance)
+                              args.source, args.out, provenance, prior=args.prior)
         print(f'{args.shots} shots, motion loss {loss:.5f} → {args.out}')
