@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tools'))
 
+from rk_sim.result_paths import output_path
 from rk_sim.engine import Engine  # noqa: E402
 from rk_sim import ball as ballmod  # noqa: E402
 from rk_sim.timing import AVAILABLE_PROFILES  # noqa: E402
@@ -25,7 +26,7 @@ from rk_sim.timing import AVAILABLE_PROFILES  # noqa: E402
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--n', type=int, default=10)
-    ap.add_argument('--out', required=True)
+    ap.add_argument('--out')
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--timing-profile', choices=AVAILABLE_PROFILES, default=None)
     ap.add_argument('--pattern', default=str(ROOT / 'config' / 'airy_pattern.npz'))
@@ -38,6 +39,7 @@ def main():
     ap.add_argument('--targets', default=None, help='JSON 리스트 [[y, h, speed], ...] 로 표적을 직접 지정')
     ap.add_argument('--godot', action='store_true', help='Godot 뷰어 창')
     args = ap.parse_args()
+    args.out = str(output_path(args.out, 'batch', 'shots.jsonl'))
 
     import rclpy
     from rk_sim.ros_bridge import SimBridge

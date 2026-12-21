@@ -13,9 +13,10 @@ import yaml
 
 from .evaluate import DEFAULT_CRITERIA, SHOT_COLS, judge
 from .runner import ROOT, SOURCE_KO
+from .result_paths import new_run, results_root
 
 USER_DIR = os.path.join(os.path.expanduser('~'), '.config', 'robokeepersim')
-RESULTS = os.environ.get('RKSIM_RESULTS') or os.path.join(ROOT, 'results')     # AppImage: ~/RoboKeeperSim_results
+RESULTS = str(results_root())
 
 # 프리셋: 조건 덮어쓰기 (시나리오 YAML 과 같은 형식)
 PRESETS = [
@@ -72,7 +73,7 @@ def safe_name(s):
 
 
 class TestSession:
-    """시험 1회 = 조건 1세트 + 슛 N회. finish() 가 결과 폴더(results/gui/<시각>_<이름>/)를 만든다."""
+    """시험 1회 = 조건 1세트 + 슛 N회. finish() 가 결과 폴더(experiments/gui/<실행>_<이름>/)를 만든다."""
 
     def __init__(self, seq, cond, test, log=print, ros=False):
         self.seq, self.cond, self.test, self.log = seq, copy.deepcopy(cond), copy.deepcopy(test), log
@@ -120,8 +121,11 @@ class TestSession:
         rows, ok = judge(res, self.test.get('criteria'))
         complete = self.seq.n_done >= self.n
         name = safe_name(self.test.get('name', 'gui_test'))
-        d = os.path.join(out_root or os.path.join(RESULTS, 'gui'), f'{time.strftime("%Y%m%d_%H%M%S")}_{name}')
-        os.makedirs(d, exist_ok=True)
+        if out_root:
+            d = os.path.join(out_root, f'{time.strftime("%Y%m%d_%H%M%S")}_{name}')
+            os.makedirs(d, exist_ok=True)
+        else:
+            d = str(new_run('experiments', 'gui', suffix='_' + name))
         sc = self.resolved_scenario()
         with open(os.path.join(d, 'scenario.yaml'), 'w') as f:
             f.write('# GUI 시험에서 저장된 조건과 실제 슛 표적. 회귀 테스트(tools/run_regress.py)에 그대로 사용 가능\n')
@@ -174,7 +178,7 @@ class RegressRun:
 
     def __init__(self, files, ros=False, log=print):
         self.files, self.ros, self.log = list(files), ros, log
-        self.out = os.path.join(RESULTS, 'regress', time.strftime('%Y%m%d_%H%M%S'))
+        self.out = str(new_run('experiments', 'regress'))
         self.lines, self.rows = [], []
         self.report = None
         self.code = None

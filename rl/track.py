@@ -20,6 +20,7 @@ import torch
 import torch.nn as nn
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from rk_sim.result_paths import output_path
 from rl.data import chunks, load_chunk  # noqa: E402
 from rl.oracle import fit_cross, geometry_for_floor  # noqa: E402
 
@@ -183,6 +184,9 @@ def main():
     ap.add_argument('--epochs', type=int, default=30)
     ap.add_argument('--out')
     a = ap.parse_args()
+    if a.out is None:
+        filename = {'build': 'events.npz', 'train': 'model.pt', 'predict': 'pred.npz'}[a.cmd]
+        a.out = str(output_path(None, 'track_' + a.cmd, filename, group='experiments/학습'))
     dict(build=build, train=train, predict=predict)[a.cmd](a)
 
 

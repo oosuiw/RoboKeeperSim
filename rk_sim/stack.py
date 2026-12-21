@@ -4,6 +4,8 @@ import subprocess
 import threading
 import time
 
+from .result_paths import results_root
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WS = os.environ.get('RKSIM_WS') or os.path.join(os.path.dirname(ROOT), 'Robokeeper_ws')   # AppImage: RKSIM_WS 로 실기 스택 위치 지정
 
@@ -11,7 +13,7 @@ WS = os.environ.get('RKSIM_WS') or os.path.join(os.path.dirname(ROOT), 'Robokeep
 class StackProc:
     def __init__(self, publish_mode='active', infer=True, log=print, out_dir=None):
         self.log = log
-        out_dir = out_dir or os.path.join(ROOT, 'results')
+        out_dir = out_dir or str(results_root() / 'experiments/stack')
         os.makedirs(out_dir, exist_ok=True)
         self.path = os.path.join(out_dir, 'stack_gui.log')
         setup = os.path.join(WS, 'install', 'setup.bash')

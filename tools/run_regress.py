@@ -23,7 +23,7 @@ import yaml
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from rk_sim.evaluate import SHOT_COLS, judge  # noqa: E402
 from rk_sim.runner import DEFAULT_COND, ShotSequencer, make_engine, merge_cond  # noqa: E402
-from rk_sim.session import RESULTS  # noqa: E402
+from rk_sim.result_paths import new_run  # noqa: E402
 from rk_sim.timing import AVAILABLE_PROFILES  # noqa: E402
 
 
@@ -93,11 +93,13 @@ def fmt(v):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('paths', nargs='*')
-    ap.add_argument('--out', default=os.path.join(RESULTS, 'regress', time.strftime('%Y%m%d_%H%M%S')))
+    ap.add_argument('--out')
     ap.add_argument('--ros', action='store_true')
     ap.add_argument('--stack', action='store_true')
     ap.add_argument('--timing-profile', choices=AVAILABLE_PROFILES, default=None)
     a = ap.parse_args()
+    if a.out is None:
+        a.out = str(new_run('experiments', 'regress'))
     root = os.path.join(os.path.dirname(__file__), '..')
     paths = a.paths or [os.path.join(root, 'scenarios')]
     files = []

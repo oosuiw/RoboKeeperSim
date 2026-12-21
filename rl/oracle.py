@@ -142,9 +142,11 @@ def main():
     print(f"{'변형':16s} {'전체':>6s} " + ' '.join(f'{L:>8s}' for L in ('u12', 'hs', 'amateur', 'pro')))
     for j, v in enumerate(VARIANTS):
         print(f"{v:16s} {out['overall'][j]:6.3f} " + ' '.join(f"{out['by_level'][L][j]:8.3f}" for L in ('u12', 'hs', 'amateur', 'pro')))
-    if a.out:
-        os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-        json.dump(dict(out, rows=rows), open(a.out, 'w'))
+    from rk_sim.result_paths import output_path
+    path = output_path(a.out, 'oracle', 'oracle_val.json', group='experiments/학습')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('w') as f:
+        json.dump(dict(out, rows=rows), f)
 
 
 if __name__ == '__main__':

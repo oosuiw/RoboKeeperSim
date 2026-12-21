@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""관측 XYZ의 진단용 방향표를 config/airy_pattern_from_bag.npz로 저장한다.
+"""관측 XYZ의 진단용 방향표를 sim2real/airy_pattern 아래에 저장한다.
 
 운영 빔은 build_airy_pattern.py로 원시 발사 방위각과 DIFOP에서 만든다.
 
@@ -13,6 +13,10 @@ import argparse, sys
 import numpy as np
 from pathlib import Path
 from rosbags.highlevel import AnyReader
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rk_sim.result_paths import output_path
+
 
 DT = np.dtype([('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('i', '<f4'), ('ring', '<u2'), ('t', '<f8'), ('f', 'u1')])
 N_RINGS = 96
@@ -117,7 +121,7 @@ def analyze(bags, topic, max_frames):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('bags', nargs='+')
-    ap.add_argument('-o', '--out', default=str(Path(__file__).resolve().parent.parent / 'config' / 'airy_pattern_from_bag.npz'))
+    ap.add_argument('-o', '--out', type=Path)
     ap.add_argument('-n', '--frames', type=int, default=100)
     args = ap.parse_args()
     out = {}
@@ -133,6 +137,8 @@ def main():
             print(f"  ring {ring:2d} elev by blk 225/337/450/562/674: {np.round(e[[225, 337, 450, 562, 674], ring], 2).tolist()}  azoff@450 {d['az_offset_deg'][450, ring]:+.2f}")
         for n_, v in d.items():
             out[f'{key}_{n_}'] = np.asarray(v)
+    args.out = output_path(args.out, 'airy_pattern', 'airy_pattern_from_bag.npz', group='sim2real')
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(args.out, **out)
     print('saved', args.out)
 

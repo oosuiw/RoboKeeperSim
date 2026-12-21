@@ -5,9 +5,14 @@
 사용: analyze_bag_timing.py <bag> [<bag> ...] [-n 300] [--json config/airy_timing.json]"""
 import argparse, json
 from pathlib import Path
+import sys
 
 import numpy as np
 from rosbags.highlevel import AnyReader
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rk_sim.result_paths import output_path
+
 
 DT = np.dtype([('x', '<f4'), ('y', '<f4'), ('z', '<f4'), ('intensity', '<f4'), ('ring', '<u2'), ('t', '<f8'), ('feature', 'u1')])
 TOPICS = {'lidar1': '/lidar1/points', 'lidar2': '/lidar2/points'}
@@ -85,8 +90,9 @@ def main():
         # 수신 지연 차이 (두 센서 시계 상대 오프셋 추정: rx−hdr 평균 차)
         res['rx_minus_hdr_diff_ms'] = float((np.mean(np.array(d['lidar2']['rx']) - h2) - np.mean(np.array(d['lidar1']['rx']) - h1)) * 1e3)
     print(json.dumps(res, indent=1))
-    if a.json:
-        json.dump(res, open(a.json, 'w'), indent=1)
+    path = output_path(a.json, 'bag_timing', 'timing.json', group='sim2real')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(res, indent=1) + '\n')
 
 
 if __name__ == '__main__':

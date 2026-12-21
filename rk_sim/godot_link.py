@@ -15,6 +15,8 @@ import time
 
 import numpy as np
 
+from .result_paths import results_root
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GODOT_DIR = os.path.join(ROOT, 'godot')
 C = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], float)      # ROS → Godot 기저
@@ -169,7 +171,7 @@ class GodotViewer:
 
     def __init__(self, engine, port=None, window=(1500, 900), out_dir=None, log=print, extra_args=()):
         self.engine, self.log = engine, log
-        out_dir = out_dir or os.path.join(ROOT, 'results', 'godot_scene')
+        out_dir = out_dir or str(results_root() / 'experiments/기구/godot_scene')
         self.scene_json = export_scene(engine.scene, {k: s.T_bs for k, s in engine.sensors.items()}, out_dir)
         self.port = port or _free_port()
         self.srv = socket.socket()

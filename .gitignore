@@ -4,10 +4,12 @@ __pycache__/
 .pytest_cache/
 *.pyc
 results/
+/results
 godot/.godot/
 
 # 빌드 산출물 (cmake -S cpp -B build && cmake --build build 로 만든다)
 build/
+/build
 lib/*.so
 
 # 제3자 자료 (각자 내려받기 — docs/DEVELOPMENT.md '설치' 참고)
@@ -17,4 +19,19 @@ third_party/
 rl/runs/
 rl/bg_sdk.npz
 *.pt
+*.pth
+*.onnx
+*.safetensors
+*.AppImage
+*.log
+*.jsonl
 *.ckpt
+
+# Local historical sources and isolated developer worktrees
+/.local/
+# Local datasets, tests and generated Sim2Real output
+/tools/sim2real/**/*.npz
+/tools/sim2real/**/*.npy
+/tools/sim2real/**/*.json
+/tools/sim2real/**/*.csv
+/tools/sim2real/**/*.html

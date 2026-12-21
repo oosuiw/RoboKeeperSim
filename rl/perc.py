@@ -19,6 +19,7 @@ import torch.nn as nn
 import torch.nn.functional as Fn
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from rk_sim.result_paths import output_path
 from rl.common import ROOT, SENSORS, LEGACY_GEOMETRY, load_crop_index, frame_points  # noqa: E402
 from rl.data import FCOL, chunks, load_chunk, dataset_geometry  # noqa: E402
 
@@ -307,6 +308,9 @@ def main():
     ap.add_argument('--workers', type=int, default=16)
     ap.add_argument('--eval_every', type=int, default=3000)
     a = ap.parse_args()
+    if a.out is None and a.cmd != 'bg':
+        filename = 'model' if a.cmd == 'train' else 'dets.npz'
+        a.out = str(output_path(None, 'perc_' + a.cmd, filename, group='experiments/학습'))
     if a.cmd == 'train':
         train(a)
     elif a.cmd == 'infer':
