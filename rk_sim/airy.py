@@ -61,6 +61,22 @@ class AiryPattern:
         return ((angle >= start) | (angle < end) if start > end
                 else (angle >= start) & (angle < end))
 
+    def trim_inactive_tail(self):
+        """End a local scan after the last allowed beam, retaining all valid rays.
+
+        Sensor revolution and dual-sensor scheduling remain independent of the
+        shorter capture duration. Call only before constructing AirySensor.
+        """
+        valid = np.flatnonzero(self.valid_mask().any(axis=1))
+        if not len(valid):
+            raise ValueError('Empty Airy azimuth window')
+        end = int(valid[-1]) + 1
+        removed = self.n_blocks - end
+        self.n_blocks = end
+        for key in ('azimuth_units', 'origins', 'dir', 'elev'):
+            setattr(self, key, getattr(self, key)[:end])
+        return removed
+
     def directions(self):
         """(n_blocks, 96, 3) 센서 좌표계 단위 방향."""
         return self.dir

@@ -50,7 +50,8 @@ def observe(frame, transform, sensor):
     data = np.zeros((max(1, len(idx)), CHANNELS), np.float32)
     if len(idx):
         data[:, :3] = xyz / [9, 1, 1]
-        data[:, 3] = (frame.timestamp.ravel()[idx] - frame.t_emit) * 10
+        reference = getattr(frame, 'feature_reference', frame.t_emit)
+        data[:, 3] = (frame.timestamp.ravel()[idx] - reference) * 10
         data[:, 4] = frame.ring.ravel()[idx] / 95
         data[:, 5] = 1 if sensor == 'lidar1' else -1
         # Local geometry from neighbours, never from labels or a fitted ball centre.

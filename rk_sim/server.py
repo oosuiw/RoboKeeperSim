@@ -18,9 +18,10 @@ import yaml
 from . import ui_schema as US
 from .godot_link import GODOT_DIR, ROOT, export_scene, godot_bin, pack, to_g, xform_g, _free_port
 from .runner import DEFAULT_COND, ShotSequencer, make_engine, merge_cond
+from .result_paths import model_dir
 from .session import PRESETS, RESULTS, USER_DIR, RegressRun, TestSession, default_test, save_regression, scenario_dirs
 
-__version__ = '0.4.6'
+__version__ = '0.4.7'
 FONT_DIR = os.path.join(GODOT_DIR, 'fonts')
 LIVE_GROUPS, LIVE_KEYS = US.LIVE_GROUPS, US.LIVE_KEYS
 
@@ -44,7 +45,7 @@ class GodotLink:
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind(('127.0.0.1', self.port))
         self.srv.listen(1)
-        out_dir = os.path.join(RESULTS, 'godot_scene')
+        out_dir = os.path.join(RESULTS, 'experiments', '기구', 'godot_scene')
         os.makedirs(out_dir, exist_ok=True)
         cmd = [godot_bin(), '--path', GODOT_DIR, '--resolution', f'{window[0]}x{window[1]}', '--', f'--port={self.port}',
                f'--font-medium={os.path.join(FONT_DIR, "Pretendard-Medium.otf")}', f'--font-bold={os.path.join(FONT_DIR, "Pretendard-Bold.otf")}',
@@ -307,10 +308,9 @@ class Backend:
         if self.regress is not None and self.regress.running:
             self.toast('회귀 실행이 끝나면 시작하세요', 'warn')
             return
-        root = os.environ.get('RKSIM_RESULTS') or os.path.expanduser('~/RoboKeeperSim_results')
         try:
             from rl.p2 import Trainer, condition
-            trainer = Trainer(os.path.join(root, 'continuous_v5'), evaluate)
+            trainer = Trainer(model_dir(), evaluate)
         except Exception as exc:
             self.log(f'연속 지령 시작 실패 · {exc}')
             self.toast(f'연속 지령 시작 실패 · {exc}', 'error')
@@ -322,7 +322,9 @@ class Backend:
         self.p2 = trainer
         self._learner = None if evaluate else trainer
         self._checks = []
+        selected_response = self.cond['sensor'].get('ball_response', 'auto')
         self.cond = condition(trainer.seed)
+        self.cond['sensor']['ball_response'] = selected_response
         self.view = dict(self.view, onboarded=True, zones=True, zone_fill=True, body=True, favorites=[])
         self.mode, self.mode_sel, self.prev_mode = 'p2', 'dev', None
         self.paused = False
@@ -449,7 +451,7 @@ class Backend:
             self.log('rclpy 없음 → ROS 발행 없이 실행')
         self._stage(3)
         tb.append(time.perf_counter())
-        out_dir = os.path.join(RESULTS, 'godot_scene')
+        out_dir = os.path.join(RESULTS, 'experiments', '기구', 'godot_scene')
         scene_json = export_scene(self.engine.scene, {k: s.T_bs for k, s in self.engine.sensors.items()}, out_dir)
         tb.append(time.perf_counter())
         self.log(f'준비 시간: 엔진 {tb[1] - tb[0]:.2f} s · ROS {tb[2] - tb[1]:.2f} s · 장면 내보내기 {tb[3] - tb[2]:.2f} s')
