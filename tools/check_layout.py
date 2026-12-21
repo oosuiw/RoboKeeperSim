@@ -51,6 +51,8 @@ def misplaced(source, results):
                 path = Path(folder) / name
                 if path.is_symlink():
                     continue
+                if path.parent == source / "models/p3" and name in {"observer.pt", "gate.pt", "policy.pt"}:
+                    continue
                 if path.suffix.lower() in forbidden:
                     yield path
                 elif base == source and path.suffix == ".npz" and path.is_relative_to(source / "tools"):

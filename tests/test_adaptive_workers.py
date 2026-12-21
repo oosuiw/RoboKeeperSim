@@ -130,3 +130,27 @@ def test_startup_validation_reuse_checks_checkpoint_and_complete_report(tmp_path
     t.path.unlink()
     (tmp_path/'validation_shots.json').write_text('{"shots":[]}')
     assert not train_early.already_validated(t, 120)
+
+
+def test_promotion_requires_first_commands_and_respects_timing(tmp_path):
+    t = NS(total=0, path=tmp_path/'latest.pt', initial_path=tmp_path/'warm.pt', root=tmp_path)
+
+    def check(name, hits, early=0, late=0, missing=0, reward=10.):
+        t.total += 512
+        t.path.write_bytes(name.encode())
+        stats = dict(seed=91001, shots=120, protocol='balanced', correct=hits, accuracy=hits/120,
+                     early=early, late=late, missing=missing, on_time=120-early-late-missing,
+                     emitted=(120-missing)*6, mean_reward=reward)
+        train_early.store_validation(t, stats)
+        best = tmp_path/'best.pt'
+        return best.read_text() if best.exists() else None
+
+    assert check('silent', 0, missing=120) is None
+    assert check('always early', 0, early=120) is None
+    assert check('base', 40, late=1) == 'base'
+    assert check('early', 41, early=1, late=1, reward=14.) == 'base'
+    assert check('late', 41, late=2, reward=14.) == 'base'
+    assert check('missing', 41, missing=1, late=1, reward=14.) == 'base'
+    assert check('on time', 40) == 'on time'
+    assert check('more correct', 42, late=1) == 'more correct'
+    assert check('tied', 42, late=1, reward=11.) == 'tied'

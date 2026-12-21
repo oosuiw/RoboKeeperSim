@@ -12,9 +12,13 @@ PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/2
 RGL_URL="https://github.com/RobotecAI/RobotecGPULidar/releases/download/v0.21.0/RGL-core-linux-x64.zip"
 TOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
 GV=4.7.2
-B="$(realpath -m "${RKSIM_BUILD_DIR:-build/appimage}")"
-APPDIR=$B/RoboKeeperSim.AppDir
-DL=$B/downloads
+# Keep the AppDir and downloaded dependencies separate from published files.
+build_results="${RKSIM_RESULTS:-$HOME/RoboKeeperSim_results}/experiments/빌드/local/appimage"
+B="$(realpath -m "${RKSIM_BUILD_DIR:-$build_results}")"
+mkdir -p "$B"
+stage="$(realpath -m "${RKSIM_BUILD_DIR:-.local/appimage}")"
+APPDIR=$stage/RoboKeeperSim.AppDir
+DL=$stage/downloads
 BDL=../../BeaconSim/build/appimage/downloads          # 같은 PC 에 BeaconSim 빌드가 있으면 내려받은 파일 재사용
 rm -rf "$APPDIR"; mkdir -p "$APPDIR/usr" "$DL"
 
@@ -38,11 +42,16 @@ echo "== 앱 리소스"
 R="$APPDIR/usr/share/robokeepersim"
 mkdir -p "$R/third_party/rgl" "$R/third_party/godot" "$R/LICENSES" "$R/lib"
 cp -r rk_sim config assets scenarios tools godot launch docs README.md "$R/"
+# Offline experiments are not part of the runtime.
+rm -rf "$R/tools/sim2real"
 mkdir -p "$R/rl"
-cp rl/{__init__,common,p2,p2_input,scan_data}.py "$R/rl/"
+cp rl/{__init__,common,direction,ball_direction,early_direction,motion,p2,p2_input,scan_data}.py "$R/rl/"
 # Only the distilled student ships. Offline training tools and WS files stay outside.
 rm -f "$R/tools/"{pretrain_p2,warm_continuous}.py
-cp "${RKSIM_WARM:-$HOME/RoboKeeperSim_results/continuous_v5/warm.pt}" "$R/config/continuous_warm.pt"
+model_dir="${RKSIM_RESULTS:-$HOME/RoboKeeperSim_results}/continuous_v7"
+warm="$model_dir/ball_direction.pt"
+[[ -f "$warm" ]] || warm="$model_dir/warm.pt"
+cp "${RKSIM_WARM:-$warm}" "$R/config/continuous_warm.pt"
 chmod -R a+rX "$APPDIR/usr/python" "$R/config/continuous_warm.pt"
 rm -rf "$R/godot/.godot"; find "$R" -name '__pycache__' -prune -exec rm -rf {} +
 if [[ cpp/airy_core.cpp -nt lib/libairy_core.so ]]; then

@@ -19,6 +19,9 @@ third_party/
 rl/runs/
 rl/bg_sdk.npz
 *.pt
+!/models/p3/observer.pt
+!/models/p3/gate.pt
+!/models/p3/policy.pt
 *.pth
 *.onnx
 *.safetensors

@@ -1,0 +1,13 @@
+{
+  "models": {
+    "observer.pt": {
+      "sha256": "fa93cf8c20be547db158f61a500a1e3c44e4efc4c900a95cca662e491730d37b"
+    },
+    "gate.pt": {
+      "sha256": "79f05cd76acf807b699c64892246b1a1595ca206c95d49b63ba4be636d3850a6"
+    },
+    "policy.pt": {
+      "sha256": "8312f79a481981022b0a4d14df1de8ac13e56498d22dbcd3c402a57300351d89"
+    }
+  }
+}

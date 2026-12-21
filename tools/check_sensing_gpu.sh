@@ -2,9 +2,9 @@
 # Run on the GPU-visible host. No ROS nodes, physical sensors or motor commands.
 set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-out_dir="${RKSIM_GPU_RESULTS:-$repo_root/results/sensing_gpu_check}"
+out_dir="${RKSIM_GPU_RESULTS:-}"
 python_bin="${RKSIM_PYTHON:-python3}"
-appimage_path="${1:-$HOME/RoboKeeperSim-0.2.0-x86_64.AppImage}"
+appimage_path="${1:-${RKSIM_APPIMAGE:-$HOME/RoboKeeperSim-0.4.7-x86_64.AppImage}}"
 
 nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
 "$python_bin" - <<'PY'
@@ -19,6 +19,9 @@ import numpy, scipy, yaml
 print('CUDA and Python dependencies available', flush=True)
 PY
 
+if [[ -z "$out_dir" ]]; then
+    out_dir="$(PYTHONPATH="$repo_root" "$python_bin" -B -c "from rk_sim.result_paths import new_run; print(new_run('sim2real', 'sensing_gpu'))")"
+fi
 mkdir -p "$out_dir"
 if [[ -z "${RGL_LIB:-}" && -f "$repo_root/third_party/rgl/libRobotecGPULidar.so" ]]; then
     export RGL_LIB="$repo_root/third_party/rgl/libRobotecGPULidar.so"
@@ -28,7 +31,7 @@ if [[ -z "${AIRY_CORE_LIB:-}" && -f "$repo_root/lib/libairy_core.so" ]]; then
 fi
 if [[ -z "${RGL_LIB:-}" || -z "${AIRY_CORE_LIB:-}" ]]; then
     if [[ ! -f "$appimage_path" ]]; then
-        echo 'Provide RGL_LIB/AIRY_CORE_LIB, or pass the local v0.2.0 AppImage path as the first argument.' >&2
+        echo 'Provide RGL_LIB/AIRY_CORE_LIB, or pass the local AppImage path as the first argument.' >&2
         exit 2
     fi
     cache_dir="$out_dir/appimage_libs"

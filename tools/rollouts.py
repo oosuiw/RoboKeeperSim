@@ -93,6 +93,9 @@ def _collect(root, seed, n, version, probe=False):
     c = condition(seed)
     engine = None
     frames = 0
+    if probe:
+        # A 30 s hold would dominate the one-shot throughput benchmark.
+        c['shot']['long_hold_rate'] = 0.
     try:
         engine = make_engine(c, seed=seed)
         seq = ShotSequencer(engine, c, np.random.default_rng(seed), log=lambda _: None, prediction_only=True)

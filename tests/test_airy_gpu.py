@@ -135,3 +135,33 @@ def test_training_range_crop_reconstructs_gpu_surface_xyz_in_base_link(key,backe
         np.testing.assert_allclose(actual[valid],expected[valid],atol=2e-6,rtol=0)
     finally:
         sensor.destroy();entity.destroy();mesh.destroy()
+
+
+def test_local_window_delivery_retains_every_valid_beam_and_20hz():
+    from rk_sim.airy import AiryPattern
+    from rk_sim.engine import Engine
+    from rl.p2_input import observe
+    from rl.scan_data import _compact
+    pattern = ROOT / 'config/airy_pattern.npz'
+    engine = Engine(pattern, sensor_kw=dict(window_delivery=True, empirical_ball=True))
+    try:
+        engine.place_ball([8.5, 0., engine.ball_params.radius])
+        times = []
+        for i in range(4):
+            key, frame = engine.step_to_next_frame()
+            full = AiryPattern(pattern, key)
+            sensor = engine.sensors[key]
+            end = sensor.p.n_blocks
+            assert end < full.n_blocks and not full.valid_mask()[end:].any()
+            np.testing.assert_array_equal(full.valid_mask()[:end], sensor.valid)
+            assert frame.timestamp.max() <= frame.t_emit <= engine.t + 1.e-9
+            assert frame.t_emit < frame.t_start + full.frame_period
+            assert frame.t_start == pytest.approx(.05*i, abs=.001)
+            times.append(frame.t_emit)
+            view = _compact(frame, sensor.T_bs)
+            a, _ = observe(frame, sensor.T_bs, key)
+            b, _ = observe(view, sensor.T_bs, key)
+            np.testing.assert_allclose(a, b, atol=1.e-5)
+        np.testing.assert_allclose(np.diff(times), .05, atol=.001)
+    finally:
+        engine.destroy()

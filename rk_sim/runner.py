@@ -11,6 +11,7 @@ import numpy as np
 from . import ball as ballmod
 from .indoor400 import RADIUS_M, indoor_params
 from .engine import Engine
+from .response_mode import response_mode
 from . import shots as shotprof
 from . import mocap
 from .evaluate import Geometry, Metrics, ShotRecord, ZONE_ANGLE
@@ -32,7 +33,7 @@ DEFAULT_COND = dict(
     keeper=dict(source='auto', ideal_delay=0.15, ideal_err=0,
                 dead_time=0.016, v_max=620.0, a_max=9000.0, limit=ACCEPT_DEG, over_limit='fault',
                 recovery_s=2.0, settle_s=2.0, tolerance=1.0, target_rpm=3000, return_rpm=3000),
-    sensor=dict(empirical_ball=False, beam_div=0.2, n_sub=7, range_noise=0.01, chunk=15, timing=True,
+    sensor=dict(empirical_ball=False, ball_response="auto", beam_div=0.2, n_sub=7, range_noise=0.01, chunk=15, timing=True,
                 timing_profile='historical_20261110', dropout_deg=80.0,
                 lidar1=True, lidar2=True),
     scene=dict(floor_z=DEFAULT_PARAMS['floor_z'], goal_x=-0.10, goal_width=2.90, goal_height=1.95, goal_depth=1.8,
@@ -65,7 +66,7 @@ def scene_params(c):
         p[k] = float(s[k])
     # Airy returns were fitted with a 69 cm circumference. Keep the configured
     # indoor radius when the sensor mode is switched back off.
-    if c.get('sensor', {}).get('empirical_ball') and p['ball_radius'] == RADIUS_M:
+    if response_mode(c.get('sensor', {})) != 'raycast' and p['ball_radius'] == RADIUS_M:
         p['ball_radius'] = ballmod.DEFAULT_BALL_RADIUS
     p['body_depth'] = float(s.get('body_depth', p['body_depth']))
     p['body_x'] = float(s.get('body_front_x', .10)) - p['body_depth']/2
@@ -84,7 +85,8 @@ def make_engine(cond, seed=0):
                          settle_s=float(k['settle_s']), tolerance_deg=float(k['tolerance']), target_rpm=int(k['target_rpm']),
                          return_rpm=int(k['return_rpm']))
     s = c['sensor']
-    kw = dict(empirical_ball=bool(s.get('empirical_ball', False)),
+    kw = dict(ball_response=response_mode(s),
+              window_delivery=bool(s.get('window_delivery', False)),
               chunk_blocks=int(s['chunk']), range_noise_sd=float(s['range_noise']), beam_div_deg=float(s['beam_div']),
               n_subrays=int(s['n_sub']), dropout_incident_deg=float(s['dropout_deg']))
     scene = scene_params(c)
@@ -106,6 +108,9 @@ class ShotSequencer:
     def __init__(self, engine, cond, rng, log=print, metrics=None, events=None, prediction_only=False):
         self.prediction_only = prediction_only
         self.record_visuals = True
+        # Separate stream so the observation schedule never determines the aim.
+        self.timing_rng = (np.random.default_rng([cond['shot']['seed'], 0x54494D45])
+                           if prediction_only and cond['shot'].get('vary_onset') else None)
         self._home_sent = False
         self.e, self.c, self.rng, self.log = engine, cond, rng, log
         self.geo = Geometry(engine.scene.p)
@@ -240,22 +245,40 @@ class ShotSequencer:
             self.e.keeper.reset_fault()
             self.log('키퍼 FAULT 해제 (실기는 운영자 재활성에 해당)')
         self.e.place_ball(self.placed)
-        self._setup_kicker(plan)
+        s = self.c['shot']
+        hold = float(s['hold'])
+        self.feint = False
+        solo = False
+        if self.timing_rng is not None:
+            rng = self.timing_rng
+            hold += rng.uniform(0., .35)
+            if rng.random() < s['long_hold_rate']:
+                hold = 30. + rng.uniform(0., .1)
+            solo = rng.random() < s['solo_rate']
+            self.feint = not solo and s.get('kicker', True) and rng.random() < s['feint_rate']
+        self._setup_kicker(plan, solo)
         self.ready_seen = False
         self.record_points = 0
         self.phase = 'hold'
-        self.t_next = self.e.t + float(self.c['shot']['hold'])
+        self.t_next = self.e.t + hold
+        if self.timing_rng is not None:
+            # Run within the sweep. Waiting for tick() would quantize all
+            # contacts to the same two beam phases regardless of hold time.
+            def start():
+                if self.phase == 'hold' and self.pending is plan:
+                    self.kick()
+            self.e.schedule_observation(self.t_next, start)
         sid = self.n_done
         self.log(f'슛 #{sid} 공 배치 P1 ({self.placed[0]:.2f}, {self.placed[1]:+.2f}, {self.placed[2]:.2f}) · 표적 y {plan["y"]:+.2f} h {plan["h"]:.2f} · {plan["label"]} {plan["speed"]:.1f} m/s')
         if self.events:
             self.events('shot_place', dict(shot_id=sid, plan=plan))
         return True
 
-    def _setup_kicker(self, plan):
+    def _setup_kicker(self, plan, solo=False):
         """키커(모션캡처)를 공 뒤에 세운다: 몸 방향 = 슛 수평 방향 + 속임 오프셋, 접촉 발끝 = 공 위치. 정지 자세로 대기."""
         s = self.c['shot']
         self.kicker = None
-        if not s.get('kicker', True):
+        if solo or not s.get('kicker', True):
             self.e.clear_kicker()
             return
         names = mocap.clip_names()
@@ -267,9 +290,9 @@ class ShotSequencer:
             name = names[self.rng.integers(len(names))]
         clip = mocap.load(name)
         foot = s.get('kicker_foot', 'random')
-        mirror = (self.rng.random() < 0.5) if foot == 'random' else (foot == 'left')
-        if clip.foot == 'l':
-            mirror = not mirror                                   # 클립 자체가 왼발이면 뒤집어서 오른발
+        if foot == 'random':
+            foot = 'left' if self.rng.random() < .5 else 'right'
+        mirror = (foot == 'left') != (clip.foot == 'l')
         height = float(self.rng.uniform(s.get('kicker_h_min', 1.66), s.get('kicker_h_max', 1.90)))
         dec = float(self.rng.normal(0.0, float(s.get('deceive', 0.0))))
         v = np.asarray(plan['vel'], float)
@@ -280,9 +303,27 @@ class ShotSequencer:
         contact = pos[:2] - fwd * (r + 0.02)
         pl = mocap.Placed(clip, contact, self.geo.floor_z, fwd, height=height, mirror=mirror)
         runup = min(float(s.get('runup', 1.2)), clip.t_contact)
-        self.kicker = dict(clip=name, placed=pl, t_clip0=clip.t_contact - runup, foot='left' if mirror else 'right',
-                           height=height, deceive_deg=dec, runup=runup)
-        self.e.set_kicker(pl, None, self.kicker['t_clip0'])
+        if self.timing_rng is not None:
+            runup = min(clip.t_contact, self.timing_rng.uniform(.25, .95))
+        # Optional miss to the kicking side. Reuse the same subject, aim and
+        # timing without drawing extra random numbers for a paired trial.
+        feint_foot = s.get('kicker_feint_foot', foot) if self.feint else None
+        clearance = float(s.get('feint_clearance', 0.)) if self.feint else 0.
+        if self.feint and (feint_foot not in ('left', 'right') or not np.isfinite(clearance) or clearance < 0.):
+            raise ValueError('헛발질 발은 left 또는 right, 옆 오프셋은 0 이상의 유한한 거리(m)여야 합니다')
+        attempts = s.get('feint_count', 1) if self.feint else 0
+        if self.feint and (type(attempts) is not int or attempts < 1):
+            raise ValueError('feint_count must be a positive integer')
+        initial = pl
+        if self.feint and (feint_foot != foot or clearance):
+            left = np.array([-fwd[1], fwd[0]])
+            offset = left * (clearance if feint_foot == 'left' else -clearance)
+            initial = mocap.Placed(clip, contact + offset, self.geo.floor_z, fwd, height=height,
+                                   mirror=(feint_foot == 'left') != (clip.foot == 'l'))
+        self.kicker = dict(clip=name, placed=pl, t_clip0=clip.t_contact - runup, foot=foot,
+                           height=height, deceive_deg=dec, runup=runup, feint_foot=feint_foot,
+                           feint_clearance=clearance, feint_count=attempts, feints_left=attempts)
+        self.e.set_kicker(initial, None, self.kicker['t_clip0'])
         self.log(f'키커 {name} · {self.kicker["foot"]} 발 · 키 {height:.2f} m · 몸 방향 오프셋 {dec:+.1f}° · 도움닫기 {runup:.1f} s')
 
     def kick(self):
@@ -295,6 +336,25 @@ class ShotSequencer:
             self.e.start_kicker(now, self.kicker['t_clip0'])
             self.phase = 'runup'
             self.t_next = now + self.kicker['runup']
+            if self.timing_rng is not None:
+                plan = self.pending
+                if self.feint:
+                    # Play through contact with a stationary ball, then take
+                    # a real shot. Never reset the policy between attempts.
+                    self.t_next += self.timing_rng.uniform(.35, .85)
+                def contact():
+                    if self.phase != 'runup' or self.pending is not plan:
+                        return
+                    if self.feint:
+                        self.kicker['feints_left'] -= 1
+                        self.feint = self.kicker['feints_left'] > 0
+                        self.phase = 'hold'
+                        if not self.feint and self.e.kicker is not self.kicker['placed']:
+                            self.e.set_kicker(self.kicker['placed'], None, self.kicker['t_clip0'])
+                        self.kick()
+                    else:
+                        self._launch()
+                self.e.schedule_observation(self.t_next, contact)
             return True
         return self._launch()
 
@@ -303,6 +363,10 @@ class ShotSequencer:
         if self.kicker is not None:
             plan['kicker'] = dict(clip=self.kicker['clip'], foot=self.kicker['foot'], height=round(self.kicker['height'], 2),
                                   deceive_deg=round(self.kicker['deceive_deg'], 1))
+            if self.timing_rng is not None:
+                plan['kicker'].update(feint=self.kicker['feint_foot'] is not None, feint_foot=self.kicker['feint_foot'],
+                                      feint_clearance=self.kicker['feint_clearance'],
+                                      feint_count=self.kicker['feint_count'])
         # The next scan may overlap already acquired history. Launching there
         # would retroactively insert a moving ball into an earlier observation.
         t0 = self.e.t
@@ -379,13 +443,13 @@ class ShotSequencer:
             self.trail.append([float(v) for v in self.e.ball.pos_at(t)])
             if len(self.trail) > 200:
                 self.trail = self.trail[-200:]
-        if self.phase == 'hold':
+        if self.phase == 'hold' and self.timing_rng is None:
             ros_wait = self.ros_ok and self.c['ros']['wait_ready']
             if t >= self.t_next and (not ros_wait or self.ready_seen or t >= self.t_next + float(self.c['ros']['ready_timeout'])):
                 if ros_wait and not self.ready_seen:
                     self.log(f'슛 #{self.n_done} P1 포착 대기 시간 초과 — 그냥 찬다')
                 self.kick()
-        elif self.phase == 'runup':
+        elif self.phase == 'runup' and self.timing_rng is None:
             if t >= self.t_next:
                 self._launch()
         elif self.phase == 'flight':
@@ -422,7 +486,8 @@ class ShotSequencer:
                  auto=self.auto, source=self.effective_source(), src_ko=SOURCE_KO.get(self.effective_source(), ''),
                  p1_ready=self.ready_seen, record_points=self.record_points, keeper_state=self.e.keeper.state,
                  keeper_fault_n=self.e.keeper.n_fault,
-                 kicker=(dict(clip=self.kicker['clip'], foot=self.kicker['foot'], height=round(self.kicker['height'], 2),
+                 kicker=(dict(clip=self.kicker['clip'], foot=self.kicker['feint_foot' if self.feint else 'foot'],
+                              height=round(self.kicker['height'], 2),
                               deceive_deg=round(self.kicker['deceive_deg'], 1)) if self.kicker else None))
         if self.t_next is not None:
             d['t_next'] = self.t_next

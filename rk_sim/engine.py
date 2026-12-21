@@ -34,24 +34,40 @@ class Engine:
 
         kw = dict(chunk_blocks=15, range_noise_sd=0.01, beam_div_deg=0.2)
         kw.update(sensor_kw or {})
-        if kw.pop('empirical_ball', False):
+        from .response_mode import response_mode
+        self.response_mode = response_mode(kw)
+        kw.pop('empirical_ball', None)
+        kw.pop('ball_response', None)
+        if self.response_mode != 'raycast':
             from .ball_response import BallResponse, RADIUS
             params = dict(sc.DEFAULT_PARAMS, **(scene_params or {}))
             if (not np.isclose(params['ball_radius'], RADIUS, rtol=0., atol=1e-6)
                     or params['floor_z'] != 0. or mounts is not None
                     or (ball_params is not None and (abs(ball_params.radius-RADIUS) > 1e-6 or ball_params.floor_z != 0.))):
                 raise ValueError('Empirical Airy mode requires default mounts, floor 0, 69 cm circumference and GPU capture')
-            self.ball_response = BallResponse(seed)
+            if self.response_mode == 'kick_v3':
+                from .vertical_response import VerticalResponse
+                self.ball_response = VerticalResponse(seed)
+            elif self.response_mode == 'kick_v2':
+                from .kick_response import KickResponse
+                self.ball_response = KickResponse(seed)
+            else:
+                self.ball_response = BallResponse(seed)
         rgl.configure_logging()
         self.scene = sc.Scene(scene_params)
         mounts = mounts or DEFAULT_MOUNTS
         from .timing import TimingModel
         self.timing = timing if isinstance(timing, TimingModel) else TimingModel(
             timing, seed=seed, enabled=timing_enabled, profile=timing_profile)
+        self.window_delivery = kw.pop('window_delivery', False)
+        self.inactive_tail = {}
         self.sensors = {}
         for key, m in mounts.items():
             T = airy.pose_xyz_rpy(m['xyz'], m['rpy'])
-            self.sensors[key] = airy.AirySensor(airy.AiryPattern(pattern_npz, key), T, m['sensor_id'], m['frame'],
+            pattern = airy.AiryPattern(pattern_npz, key)
+            if self.window_delivery:
+                self.inactive_tail[key] = pattern.trim_inactive_tail()
+            self.sensors[key] = airy.AirySensor(pattern, T, m['sensor_id'], m['frame'],
                                                 seed=seed + m['sensor_id'], **kw)
         self.phase = {'lidar1': 0.0, 'lidar2': self.timing.phase if phase_s is None else phase_s}
         self.period = self.timing.period
@@ -92,6 +108,9 @@ class Engine:
             raise ValueError('Cannot launch a ball in an already acquired scene')
         self._world.launch_ball(pos, vel, spin, knuckle)
         self.scene.set_ball(pos)
+        if getattr(self, 'response_mode', None) in ('kick_v2', 'kick_v3'):
+            grounded = abs(pos[2] - self.ball_params.floor_z - self.ball_params.radius) < 1e-6
+            self.ball_response.set_launch(pos, vel, t0, grounded)
         self.events.append(('launch', t0, dict(pos=list(map(float, pos)), vel=list(map(float, vel)))))
 
     BODY_RESTITUTION = 0.55       # 몸통(패드)에 맞은 공의 법선 반발 계수 (가정)
@@ -230,12 +249,18 @@ class Engine:
         fr = s.capture(t0, scene_update=self.scene_update)
         if self.ball_response is not None:
             self._ensure_physics(float(fr.timestamp.max()))
-            centers, grounded = self._world.ball_samples(fr.timestamp.ravel())
-            self.ball_response.apply(s, fr, centers, grounded)
+            if getattr(self, 'response_mode', None) == 'kick_v3':
+                self.ball_response.apply_sweep(s, fr, self._world.ball_samples)
+            else:
+                centers, grounded = self._world.ball_samples(fr.timestamp.ravel())
+                self.ball_response.apply(s, fr, centers, grounded)
         self.next_frame[key] = t0 + self.period
         # 실기 타이밍: 헤더 지터, 앞/뒤 블록 결손, 헤더 이동, 발행 지연
         ev = self.timing.stamp_frame(key, t0, block_dt=s.p.block_dt)
         fr.drop_head, fr.drop_tail = ev['drop_head'], ev['drop_tail']
+        if getattr(self, 'window_delivery', False):
+            # Packet loss refers to the original full revolution.
+            fr.drop_tail = max(0, fr.drop_tail - self.inactive_tail[key])
         if fr.drop_head:
             fr.xyz[:fr.drop_head] = np.nan; fr.distance[:fr.drop_head] = np.nan
             fr.intensity[:fr.drop_head] = np.nan; fr.entity[:fr.drop_head] = 0
@@ -243,6 +268,13 @@ class Engine:
             fr.xyz[-fr.drop_tail:] = np.nan; fr.distance[-fr.drop_tail:] = np.nan
             fr.intensity[-fr.drop_tail:] = np.nan; fr.entity[-fr.drop_tail:] = 0
         fr.t_header, fr.t_emit = ev['t_header'], ev['t_emit']
+        if getattr(self, 'window_delivery', False):
+            # Local inference gets the scan when its sensor window closes.
+            # Never infer from a point whose measurement is still in the future.
+            fr.t_emit = max(t0 + s.p.frame_period, float(fr.timestamp.max()))
+            # Preserve the input scale of the original policy. This fixed
+            # reference needs no future sensor data or driver delay sample.
+            fr.feature_reference = t0 + .117
         # Restore presentation to the current endpoint after past-time chunks.
         self._ensure_physics(max(self.t, t0 + s.p.frame_period))
         self.scene_update(self.t)

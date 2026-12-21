@@ -152,6 +152,24 @@ class BallResponse:
             result[high] += np.clip((v[high, 2]-.45)/.2, 0., 1.)*np.clip(delta, -.06, .06)
         return result
 
+    def _flight_fit(self, v, u, sid, d):
+        """Probability and uncorrected range. Reuse the same fit for support-only queries."""
+        X = flight_design(v, u, sid)
+        logit, offset = self.flight @ X.T
+        # Vertical support from archived channel counts. Keep the fitted
+        # lateral profile and centroid, adjust only the vertical curvature.
+        airborne, low_ball = [np.interp(d, np.arange(1.5, 8.), h) for h in self.height[sid-1]]
+        low, z, y = X[:, 11], X[:, 6], X[:, 2]
+        radius = airborne + low*(low_ball-airborne)
+        b = self.flight[0]
+        linear = b[2]+b[8]*z+b[13]*low+(sid-1.5)*(b[18]+b[22]*low)
+        quad = b[4]+b[10]*z+b[15]*low
+        peak = b[0]+b[6]*z+b[11]*low+(sid-1.5)*(b[16]+b[19]*z+b[20]*low)-linear**2/(4*quad)
+        level = flight_threshold(d)
+        target = (np.log(level/(1.-level))-peak)/radius**2
+        logit += (target-quad)*(y+linear/(2*quad))**2
+        return expit(logit), offset, X
+
     def predict(self, v, u, channel, sid, grounded):
         # Input in sensor coordinates, v from each optical origin to the centre.
         d = np.linalg.norm(v, axis=1)
@@ -159,22 +177,9 @@ class BallResponse:
         mean = d.copy()
         flying = ~grounded
         if flying.any():
-            X = flight_design(v[flying], u[flying], sid)
-            logit, offset = self.flight @ X.T
-            # Vertical support from archived channel counts. Keep the fitted
-            # lateral profile and centroid, adjust only the vertical curvature.
-            airborne, low_ball = [np.interp(d[flying], np.arange(1.5, 8.), h) for h in self.height[sid-1]]
-            low, z, y = X[:, 11], X[:, 6], X[:, 2]
-            radius = airborne + low*(low_ball-airborne)
-            b = self.flight[0]
-            linear = b[2]+b[8]*z+b[13]*low+(sid-1.5)*(b[18]+b[22]*low)
-            quad = b[4]+b[10]*z+b[15]*low
-            peak = b[0]+b[6]*z+b[11]*low+(sid-1.5)*(b[16]+b[19]*z+b[20]*low)-linear**2/(4*quad)
-            level = flight_threshold(d[flying])
-            target = (np.log(level/(1.-level))-peak)/radius**2
-            logit += (target-quad)*(y+linear/(2*quad))**2
             dist, local, ch = d[flying], v[flying], channel[flying]
-            prob[flying] = expit(logit)
+            prob[flying], offset, X = self._flight_fit(local, u[flying], sid, dist)
+            y = X[:, 2]
             offset += self._low_range_residual(dist, local[:, 2], ch, sid)
             offset += self._row_contrast(dist, local[:, 2], ch, y, sid)
             offset += self._stripe_residual(dist, local, ch, X[:, 1], y, sid)
@@ -199,10 +204,13 @@ class BallResponse:
             mean[sel] += depth/np.maximum(mass, 1e-12)
         return prob, mean
 
+    def adjust(self, v, u, ch, sid, ground, p, mu, stamps, entities, ranges):
+        return p, mu, None
+
     def apply(self, sensor, frame, centers, grounded):
         """Keep GPU returns outside the model and preserve nearer visible surfaces."""
         from .scene import BALL
-        p, sid = sensor.p, sensor.sensor_id
+        p = sensor.p
         T = sensor.T_bs
         v = (centers-T[:3, 3]) @ T[:3, :3] - p.origins.reshape(-1, 3)
         u = p.dir.reshape(-1, 3)
@@ -211,30 +219,41 @@ class BallResponse:
         active = sensor.valid.ravel() & (along > 0) & (d2 <= 8.9**2)
         active &= (d2 >= np.where(grounded, 2.8**2, .65**2))
         idx = np.flatnonzero(active & (d2-along**2 < .29**2))
+        # A chunk can straddle a place/remove event. Use actual firing times.
+        old = np.flatnonzero((active | ~np.isfinite(d2)) & (frame.entity.ravel() == BALL))
+        self._write_returns(sensor, frame, idx, old, v[idx], u[idx], d2[idx], along[idx], grounded[idx])
+
+    def _write_returns(self, sensor, frame, idx, old, v, u, d2, along, static):
+        """Run the same SDK quantization and visibility checks for either sampling path."""
+        from .scene import BALL
+
+        p, sid = sensor.p, sensor.sensor_id
         entity = frame.entity.ravel()
         ranges = frame.distance.ravel()
         intensity = frame.intensity.ravel()
         points = frame.xyz.reshape(-1, 3)
-        # A chunk can straddle a place/remove event. Use actual firing times.
-        old = np.flatnonzero((active | ~np.isfinite(d2)) & (entity == BALL))
         entity[old] = 0
         points[old] = ranges[old] = intensity[old] = np.nan
         if not len(idx):
             return
         rng = self.rng[sid]
-        prob, mean = self.predict(v[idx], u[idx], idx % 96, sid, grounded[idx])
+        prob, mean = self.predict(v, u, idx % 96, sid, static)
+        prob, mean, noise_filter = self.adjust(
+            v, u, idx % 96, sid, static, prob, mean,
+            frame.timestamp.ravel()[idx], entity[idx], ranges[idx])
         # A connected contour avoids isolated flight returns outside real stripes.
-        proposed = prob >= flight_threshold(np.sqrt(d2[idx]))
-        static = grounded[idx]
+        proposed = prob >= flight_threshold(np.sqrt(d2))
         proposed[static] = rng.random(static.sum()) < prob[static]
         if sensor.range_noise_sd:
             noise = rng.normal(0., sensor.range_noise_sd, len(idx))
             if not static.all():
-                noise[~static] = _flight_noise(idx[~static], noise[~static], np.sqrt(d2[idx[~static]]))
+                noise[~static] = _flight_noise(idx[~static], noise[~static], np.sqrt(d2[~static]))
+            if noise_filter is not None:
+                noise = noise_filter(noise, idx, prob, np.sqrt(d2))
             mean += noise
         xyz, distance, valid = sdk_points(mean, p.azimuth_units.ravel()[idx], p.calibration, idx % 96)
         use = proposed & valid & (~np.isfinite(ranges[idx]) | (distance < ranges[idx]))
         i = idx[use]
         points[i], ranges[i], entity[i] = xyz[use], distance[use], BALL
-        incident = np.arcsin(np.clip(np.sqrt(np.maximum(0., d2[i]-along[i]**2))/RADIUS, 0., 1.))
+        incident = np.arcsin(np.clip(np.sqrt(np.maximum(0., d2[use]-along[use]**2))/RADIUS, 0., 1.))
         intensity[i] = sensor.intensity_model(entity[i], incident, distance[use], rng)

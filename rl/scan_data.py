@@ -13,19 +13,31 @@ def _compact(frame, transform):
     ids = ids[broad | (frame.entity.ravel()[ids] == 6)]
     return SimpleNamespace(xyz=xyz[ids], timestamp=frame.timestamp.ravel()[ids],
                            ring=frame.ring.ravel()[ids], entity=frame.entity.ravel()[ids],
-                           t_emit=frame.t_emit, hit=np.ones(len(ids), dtype=bool))
+                           t_start=getattr(frame, 't_start', None), t_emit=frame.t_emit,
+                           t_header=getattr(frame, 't_header', None),
+                           feature_reference=getattr(frame, 'feature_reference', frame.t_emit),
+                           hit=np.ones(len(ids), dtype=bool))
 
 
-def samples(seed, shots):
+def samples(seed, shots, *, shot_options=None, prepare=None, window_delivery=False, ball_response=None):
     """Yield (shot record, scans in arrival order) from isolated simulator episodes."""
     from rk_sim.runner import ShotSequencer, make_engine
     from .p2 import condition
 
     c = condition(seed)
+    if shot_options:
+        c['shot'].update(shot_options)
+    if ball_response is not None:
+        c['sensor']['ball_response'] = ball_response
+    if window_delivery:
+        c['sensor']['window_delivery'] = True
     engine = make_engine(c, seed=seed)
     try:
         seq = ShotSequencer(engine, c, np.random.default_rng(seed), log=lambda _: None,
                             prediction_only=True)
+        seq.record_visuals = False
+        if prepare is not None:
+            prepare(seq, seed, shots)
         seq.start_series(shots)
         frames = []
         while seq.n_done < shots:

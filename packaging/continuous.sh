@@ -2,10 +2,10 @@
 # Companion to the installed AppImage. No Python/ROS environment needed on the host.
 set -euo pipefail
 dir="$(dirname "$(readlink -f "$0")")"
-app="${RKSIM_APPIMAGE:-$dir/RoboKeeperSim-0.4.6-x86_64.AppImage}"
+app="${RKSIM_APPIMAGE:-$dir/RoboKeeperSim-0.4.7-x86_64.AppImage}"
 unit=robokeeper-continuous
 export RKSIM_RESULTS="${RKSIM_RESULTS:-$HOME/RoboKeeperSim_results}"
-out="$RKSIM_RESULTS/continuous_v5"
+out="$RKSIM_RESULTS/continuous_v7"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 # Use the updated read-only dashboard on a source installation.
 # The portable distribution still works with the bundled Python runtime.
@@ -17,6 +17,13 @@ monitor() {
     exec "$app" --appimage-extract-and-run --monitor "$@"
 }
 action="${1:-gui}"
+# Use the same dashboard for the active simulator trainer. PPO controls stay intact.
+if [[ "$action" = watch || "$action" = ui || "$action" = status ]] &&
+   [[ -x "$dir/RoboKeeperSim_QRSAC.sh" ]] &&
+   systemctl --user is-active --quiet robokeeper-p3-qrsac &&
+   ! systemctl --user is-active --quiet "$unit"; then
+    exec "$dir/RoboKeeperSim_QRSAC.sh" "${action/ui/watch}"
+fi
 if [ "$#" -gt 0 ]; then shift; fi
 case "$action" in
   start|background)
@@ -60,10 +67,11 @@ case "$action" in
     if [ -e "$out/summary.md" ]; then cat "$out/summary.md"; fi ;;
   watch|ui) monitor "$@" ;;
   log) exec tail -n 12 -F "$out/background.log" ;;
+  stationary) exec "$app" --appimage-extract-and-run --headless-eval --stationary --out "$out/stationary.json" "$@" ;;
   holdout) exec "$app" --appimage-extract-and-run --headless-eval --heldout "$@" ;;
   --menu|menu) exec "$app" --appimage-extract-and-run "$@" ;;
   --eval-p2|--eval-early|--eval-continuous|eval) exec "$app" --appimage-extract-and-run --eval-continuous "$@" ;;
   --train-p2|--train-early|--train-continuous|gui) exec "$app" --appimage-extract-and-run --train-continuous "$@" ;;
   train) exec "$app" --appimage-extract-and-run --headless-train --holdout-on-convergence "$@" ;;
-  *) echo 'gui | eval | holdout | train | start | watch | status | log | stop | menu' >&2; exit 2 ;;
+  *) echo 'gui | eval | stationary | holdout | train | start | watch | status | log | stop | menu' >&2; exit 2 ;;
 esac

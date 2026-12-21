@@ -32,7 +32,7 @@ KEY_KO = {'auto': '자동 연속', 'n': '슛 횟수', 'seed': '시드', 'rand_se
           'sp_knuckle': '무회전 포함', 'sp_straight': '직선 포함', 'sp_curve': '감아차기 포함', 'sp_topspin': '톱스핀 포함', 'sp_backspin': '백스핀 포함',
           'source': '명령 출처', 'ideal_delay': '이상 응답 지연', 'ideal_err': '이상 응답 구역 오차', 'over_limit': f'{ACCEPT_DEG:g}° 초과 명령', 'recovery_s': '복귀 대기', 'settle_s': '정착 시간',
           'tolerance': '정착 허용', 'target_rpm': '방어 RPM', 'return_rpm': '복귀 RPM', 'dead_time': '데드타임', 'v_max': '최고 속도', 'a_max': '최고 가속', 'limit': '목표각 한계',
-          'empirical_ball': '실측 공 점군', 'beam_div': '빔 발산', 'n_sub': '서브레이', 'range_noise': '거리 잡음', 'chunk': '청크', 'timing': 'bag 타이밍',
+          'ball_response': '공 반환 방식', 'empirical_ball': '실측 공 점군', 'beam_div': '빔 발산', 'n_sub': '서브레이', 'range_noise': '거리 잡음', 'chunk': '청크', 'timing': 'bag 타이밍',
           'timing_profile': '타이밍 측정 조건',
           'dropout_deg': '입사각 컷', 'lidar1': 'lidar1', 'lidar2': 'lidar2', 'floor_z': '바닥 z', 'goal_x': '골대 x',
           'goal_width': '골 폭', 'goal_height': '골 높이', 'goal_depth': '골 깊이', 'body_width': '몸통 폭', 'body_length': '몸통 길이',
@@ -162,7 +162,12 @@ def tabs(be, mode=None, start=False):
     ]
     tab_sensor = [
         _card('Airy 모델', 'wifi', [
-            _b('sensor.empirical_ball', '실측 공 점군 (실험)', tip='둘레 69 cm, 바닥 0 m 전용. 정지·비행 중 공의 빔별 반환 보정'),
+            dict(t='choice', k='sensor.ball_response', label='공 반환 방식', opts=[
+                ['auto', '자동 (기존 설정)'], ['raycast', '광선 추적'],
+                ['empirical', '실측 보정'], ['kick_v2', '킥 직후 보정 v2 (실험)'],
+                ['kick_v3', '킥 직후 세로폭 보정 v3 (실험)']],
+                tip='자동은 환경 변수 또는 기존 실측 설정을 따릅니다. 보정은 둘레 69 cm, 바닥 0 m 전용'),
+            _b('sensor.empirical_ball', '자동 모드 실측 보정', tip='둘레 69 cm, 바닥 0 m 전용. 정지·비행 중 공의 빔별 반환 보정'),
             _f('sensor.beam_div', '빔 발산 반각', 0, 0.6, '%.2f°', 0.01, tip='서브레이 원뿔 반각. strongest 반환 선택'),
             _i('sensor.n_sub', '서브레이 수', 1, 13, slider=True),
             _f('sensor.range_noise', '거리 잡음 σ', 0, 0.05, '%.3f m', 0.001),
@@ -240,8 +245,8 @@ def tabs(be, mode=None, start=False):
     ]
     tab_save = [
         _card('결과', 'floppy', [
-            dict(t='note', text='시험 결과: results/gui/<시각>_<이름>/ (report.md · result.json · shots.csv · scenario.yaml)'),
-            dict(t='note', text='회귀: results/regress/<시각>/report.md'),
+            dict(t='note', text='시험 결과: ~/RoboKeeperSim_results/experiments/gui/<실행>/ (report.md · result.json · shots.csv · scenario.yaml)'),
+            dict(t='note', text='회귀: ~/RoboKeeperSim_results/experiments/regress/<실행>/report.md'),
             dict(t='row', items=[dict(t='button', label='결과 폴더', icon=I['folder'], action='open_results', expand=True),
                                  dict(t='button', label='시나리오 폴더', icon=I['folder'], action='open_scenarios', expand=True)]),
             dict(t='info', id='results')]),
@@ -401,6 +406,7 @@ def _set_test(be, name, v):
 
 
 def summary_rows(be, mode_sel):
+    from .response_mode import response_mode
     c = be.cond
     s, k, se, sc, r = c['shot'], c['keeper'], c['sensor'], c['scene'], c['ros']
     lvs = ('무작위 수준(' + '/'.join(SP.LEVELS[k]['ko'].split(' ')[0] for k in SP.LEVEL_ORDER if s.get('lv_' + k, True)) + ')') if s['level'] == 'random' else SP.LEVELS[s['level']]['ko']
@@ -411,7 +417,8 @@ def summary_rows(be, mode_sel):
             ['robot', '키퍼', f'{SOURCE_KO.get(k["source"], k["source"])}' + (f' · 지연 {k["ideal_delay"]:.3f} s' if k['source'] in ('ideal', 'auto') else '')
              + f' · 데드타임 {k["dead_time"] * 1e3:.0f} ms · {k["v_max"]:.0f} °/s · ±{k["limit"]:g}° · 복귀 +{k["recovery_s"]:g} s'],
             ['wifi', '센서', f'발산 {se["beam_div"]:.2f}° × {se["n_sub"]} · 잡음 {se["range_noise"] * 100:.1f} cm · 청크 {se["chunk"]} · bag 타이밍 {"켬" if se["timing"] else "끔"}'
-             + (' · 실측 공 점군' if se.get('empirical_ball') else '')
+             + {'empirical': ' · 실측 공 점군', 'kick_v2': ' · 킥 보정 v2',
+                'kick_v3': ' · 킥 세로폭 보정 v3'}.get(response_mode(se), '')
              + ('' if se['lidar1'] and se['lidar2'] else ' · 발행 ' + ('lidar1 ' if se['lidar1'] else '') + ('lidar2' if se['lidar2'] else ''))],
             ['cube', '장면', f'바닥 {sc["floor_z"]:+.2f} · 골 {sc["goal_width"]:.2f}×{sc["goal_height"]:.2f} (깊이 {sc["goal_depth"]:.1f}) · 몸통 {sc["body_width"]:.2f}×{sc["body_length"]:.2f} 피벗 {sc["pivot_height"]:.2f}'],
             ['plug', 'ROS', ('발행 켬' + (' · 실기 스택 자동 (' + r['publish_mode'] + ')' if r['stack'] else '') + (' · P1 포착 대기' if r['wait_ready'] else '')) if r['enabled'] else '발행 끔 (단독)']]

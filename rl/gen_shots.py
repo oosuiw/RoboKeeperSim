@@ -26,6 +26,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from rk_sim.result_paths import output_path
 from rk_sim.ball import Ball  # noqa: E402
 from rk_sim.runner import ShotSequencer, make_engine  # noqa: E402
 from rk_sim.timing import AVAILABLE_PROFILES  # noqa: E402
@@ -47,15 +48,26 @@ def keeper_schedule(rng, t0, t1):
 
 
 def response_id(empirical_ball):
-    if not empirical_ball:
+    from rk_sim.response_mode import response_mode
+    mode = response_mode(dict(empirical_ball=empirical_ball))
+    if mode == 'raycast':
         return 'raycast'
+    if mode in ('kick_v2', 'kick_v3'):
+        from rk_sim.ball_response import PARAMS
+        from rk_sim.kick_response import PROFILES
+        digest = hashlib.sha256(PARAMS.read_bytes() + PROFILES.read_bytes())
+        if mode == 'kick_v3':
+            from pathlib import Path
+            from rk_sim import vertical_response
+            digest.update(Path(vertical_response.__file__).read_bytes())
+        return mode + '_' + digest.hexdigest()
     from rk_sim.ball_response import PARAMS
     return 'empirical_v1_' + hashlib.sha256(PARAMS.read_bytes()).hexdigest()
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--out', required=True)
+    ap.add_argument('--out')
     ap.add_argument('--n', type=int, default=500)
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--timing-profile', choices=AVAILABLE_PROFILES, default='historical_20261110')
@@ -63,6 +75,8 @@ def main():
                     help='실측 공 반환 보정 사용 (기본 켬). 비교용 광선 추적은 --no-empirical-ball')
     ap.add_argument('--log_every', type=int, default=50)
     a = ap.parse_args()
+    if a.out is None:
+        a.out = str(output_path(None, 'gen_shots', 'shots', group='experiments/학습'))
     os.makedirs(a.out, exist_ok=True)
     if glob.glob(os.path.join(a.out, f's{a.seed:04d}_*.npz')):
         raise FileExistsError('Output already contains this seed; use a new directory to preserve existing data')
